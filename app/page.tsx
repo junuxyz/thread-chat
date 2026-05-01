@@ -18,7 +18,17 @@ import {
   X,
 } from "lucide-react";
 import { useChat, type UIMessage } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  DEFAULT_MODEL_ID,
+  LOCAL_MODEL_OPTIONS,
+  type LocalModelId,
+} from "@/lib/local-models";
+import {
+  getActiveSkillToken,
+  replaceActiveSkillToken,
+} from "@/lib/skill-suggestions";
 
 declare global {
   interface Window {
@@ -207,18 +217,59 @@ function Composer({
   isHome,
   draft,
   isBusy,
+  skillNames,
+  selectedModelId,
   onDraftChange,
+  onModelChange,
   onSubmit,
   onStop,
 }: Readonly<{
   isHome: boolean;
   draft: string;
   isBusy: boolean;
+  skillNames: string[];
+  selectedModelId: LocalModelId;
   onDraftChange: (value: string) => void;
+  onModelChange: (value: LocalModelId) => void;
   onSubmit: () => void;
   onStop: () => void;
 }>) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [cursorPosition, setCursorPosition] = useState(0);
+  const [selectedSkillIndex, setSelectedSkillIndex] = useState(0);
   const canSubmit = draft.trim().length > 0 && !isBusy;
+  const activeSkillToken = useMemo(
+    () => getActiveSkillToken(draft, cursorPosition),
+    [cursorPosition, draft],
+  );
+  const suggestedSkills = useMemo(() => {
+    if (!activeSkillToken) return [];
+    return skillNames
+      .filter((name) => name.startsWith(activeSkillToken.prefix))
+      .slice(0, 8);
+  }, [activeSkillToken, skillNames]);
+  const showSkillSuggestions = suggestedSkills.length > 0;
+
+  useEffect(() => {
+    setSelectedSkillIndex(0);
+  }, [activeSkillToken?.prefix]);
+
+  const updateCursorPosition = () => {
+    const input = inputRef.current;
+    setCursorPosition(input?.selectionStart ?? draft.length);
+  };
+
+  const applySkillSuggestion = (skillName: string) => {
+    if (!activeSkillToken) return;
+    const nextDraft = replaceActiveSkillToken(draft, activeSkillToken, skillName);
+    const nextCursorPosition = activeSkillToken.start + skillName.length + 1;
+    onDraftChange(nextDraft);
+    setCursorPosition(nextCursorPosition);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(nextCursorPosition, nextCursorPosition);
+    });
+  };
 
   return (
     <form
@@ -237,12 +288,87 @@ function Composer({
         <Plus size={20} strokeWidth={1.9} />
       </IconButton>
       <input
+        ref={inputRef}
         aria-label="Message"
+        aria-controls={showSkillSuggestions ? "skill-suggestions" : undefined}
+        aria-expanded={showSkillSuggestions}
+        aria-haspopup="listbox"
         placeholder="Ask thread-chat anything"
         value={draft}
-        onChange={(event) => onDraftChange(event.target.value)}
+        onChange={(event) => {
+          onDraftChange(event.target.value);
+          setCursorPosition(event.currentTarget.selectionStart ?? 0);
+        }}
+        onClick={updateCursorPosition}
+        onKeyDown={(event) => {
+          if (!showSkillSuggestions) return;
+
+          if (event.key === "Tab" || event.key === "Enter") {
+            event.preventDefault();
+            applySkillSuggestion(suggestedSkills[selectedSkillIndex]);
+            return;
+          }
+
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setSelectedSkillIndex((index) => (index + 1) % suggestedSkills.length);
+            return;
+          }
+
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setSelectedSkillIndex(
+              (index) =>
+                (index - 1 + suggestedSkills.length) % suggestedSkills.length,
+            );
+            return;
+          }
+
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setCursorPosition(0);
+          }
+        }}
+        onKeyUp={updateCursorPosition}
       />
-      <span className="model-label">Fast</span>
+      {showSkillSuggestions ? (
+        <div
+          id="skill-suggestions"
+          className="skill-suggestions"
+          role="listbox"
+          aria-label="Skill suggestions"
+        >
+          {suggestedSkills.map((skillName, index) => (
+            <button
+              key={skillName}
+              className="skill-suggestion"
+              data-active={index === selectedSkillIndex}
+              role="option"
+              aria-selected={index === selectedSkillIndex}
+              type="button"
+              onMouseDown={(event) => {
+                event.preventDefault();
+                applySkillSuggestion(skillName);
+              }}
+            >
+              <span className="skill-suggestion-prefix">$</span>
+              <span>{skillName}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <select
+        aria-label="Model"
+        className="model-selector"
+        value={selectedModelId}
+        onChange={(event) => onModelChange(event.target.value as LocalModelId)}
+      >
+        {LOCAL_MODEL_OPTIONS.map((model) => (
+          <option key={model.id} value={model.id}>
+            {model.label}
+          </option>
+        ))}
+      </select>
       <button
         aria-label={isBusy ? "Stop response" : canSubmit ? "Send" : "Voice"}
         className="composer-action"
@@ -265,15 +391,53 @@ function Composer({
 export default function Home() {
   const [draft, setDraft] = useState("");
   const [platform, setPlatform] = useState("web");
+  const [skillNames, setSkillNames] = useState<string[]>([]);
+  const [selectedModelId, setSelectedModelId] =
+    useState<LocalModelId>(DEFAULT_MODEL_ID);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const selectedModelIdRef = useRef<LocalModelId>(DEFAULT_MODEL_ID);
+  selectedModelIdRef.current = selectedModelId;
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport({
+        prepareSendMessagesRequest: async (options) => ({
+          body: {
+            ...options.body,
+            messages: options.messages,
+            modelId: selectedModelIdRef.current,
+          },
+        }),
+      }),
+    [],
+  );
   const { messages, sendMessage, status, stop, regenerate, setMessages, error } =
-    useChat({ experimental_throttle: 60 });
+    useChat({ experimental_throttle: 60, transport });
 
   const isBusy = status === "submitted" || status === "streaming";
   const isHome = messages.length === 0;
 
   useEffect(() => {
     setPlatform(window.threadChat?.platform ?? "web");
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void fetch("/api/skills")
+      .then((response) => (response.ok ? response.json() : { skills: [] }))
+      .then((data: { skills?: unknown }) => {
+        if (cancelled || !Array.isArray(data.skills)) return;
+        setSkillNames(
+          data.skills.filter((skill): skill is string => typeof skill === "string"),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSkillNames([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -343,7 +507,10 @@ export default function Home() {
         draft={draft}
         isBusy={isBusy}
         isHome={isHome}
+        skillNames={skillNames}
+        selectedModelId={selectedModelId}
         onDraftChange={setDraft}
+        onModelChange={setSelectedModelId}
         onStop={stop}
         onSubmit={submitDraft}
       />

@@ -1,43 +1,76 @@
-import { google } from "@ai-sdk/google";
 import { injectQuoteContext } from "@assistant-ui/react-ai-sdk";
 import {
   convertToModelMessages,
-  stepCountIs,
-  streamText,
   type UIMessage,
 } from "ai";
+import { runCodexPrompt, CodexBackendError } from "@/lib/codex-backend";
+import { buildCodexSkillContext } from "@/lib/codex-skills";
+import { textResponse, textToUIMessageStreamResponse } from "@/lib/chat-stream";
+import {
+  getModelOption,
+  modelMessagesToCodexPrompt,
+  resolveModelId,
+  toSimpleChatMessages,
+} from "@/lib/local-models";
+import { streamLlamaChat, LlamaServerError } from "@/lib/llama-backend";
 
-export const maxDuration = 30;
-
-const MODEL_ID = "gemini-2.5-flash";
+export const runtime = "nodejs";
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
-  const apiKey =
-    process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  try {
+    const {
+      messages,
+      system,
+      modelId,
+    }: {
+      messages: UIMessage[];
+      system?: string;
+      modelId?: string;
+    } = await req.json();
 
-  if (!apiKey) {
-    return new Response(
-      "Missing Gemini API key. Set GEMINI_API_KEY or GOOGLE_GENERATIVE_AI_API_KEY.",
-      { status: 500 },
+    const resolvedModelId = resolveModelId(modelId);
+    if (modelId && modelId !== resolvedModelId) {
+      console.warn(
+        `[thread-chat] Unknown local model "${modelId}", falling back to "${resolvedModelId}".`,
+      );
+    }
+
+    const model = getModelOption(resolvedModelId);
+    const modelMessages = await convertToModelMessages(
+      injectQuoteContext(messages),
     );
+
+    if (model.backend === "codex") {
+      const hiddenContext = await buildCodexSkillContext(
+        toSimpleChatMessages(modelMessages),
+      );
+      const prompt = modelMessagesToCodexPrompt(
+        toSimpleChatMessages(modelMessages),
+        system,
+        { hiddenContext },
+      );
+      const output = await runCodexPrompt(prompt, model.modelName);
+      return textToUIMessageStreamResponse(output);
+    }
+
+    const stream = await streamLlamaChat({
+      model,
+      messages: modelMessages,
+      system,
+    });
+    return textToUIMessageStreamResponse(stream);
+  } catch (error) {
+    if (error instanceof LlamaServerError) {
+      return textResponse(error.message, error.status);
+    }
+
+    if (error instanceof CodexBackendError) {
+      return textResponse(error.message, error.status);
+    }
+
+    const message =
+      error instanceof Error ? error.message : "Local chat backend failed.";
+    return textResponse(message, 500);
   }
-
-  process.env.GOOGLE_GENERATIVE_AI_API_KEY = apiKey;
-
-  const {
-    messages,
-    system,
-  }: {
-    messages: UIMessage[];
-    system?: string;
-  } = await req.json();
-
-  const result = streamText({
-    model: google(MODEL_ID),
-    messages: await convertToModelMessages(injectQuoteContext(messages)),
-    ...(system ? { system } : {}),
-    stopWhen: stepCountIs(10),
-  });
-
-  return result.toUIMessageStreamResponse();
 }
