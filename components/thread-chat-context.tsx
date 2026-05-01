@@ -14,6 +14,7 @@ import {
 import {
   EMPTY_INLINE_STATE,
   INLINE_STATE_KEY,
+  INLINE_THREAD_MODEL_ID,
   INLINE_THREAD_SYSTEM_PROMPT,
   applyHighlights,
   createId,
@@ -29,6 +30,10 @@ import {
   type StoredAnchor,
   type StoredSubthread,
 } from "@/lib/thread-chat";
+import {
+  shouldPublishSelectionAction,
+  type SelectionPublishTrigger,
+} from "@/lib/selection-action";
 
 type SelectionAction = {
   rect: DOMRect;
@@ -39,11 +44,6 @@ type ActiveThreadPanel =
   | { kind: "draft"; selection: SelectionDraft }
   | { kind: "thread"; anchorId: string; subthreadId: string };
 
-type HoverPreview = {
-  rect: DOMRect;
-  anchorId: string;
-};
-
 type ThreadChatContextValue = {
   mainMessages: UIMessage[];
   state: PersistedInlineState;
@@ -51,9 +51,7 @@ type ThreadChatContextValue = {
   activeThreadPanel: ActiveThreadPanel | null;
   activePanelRect: DOMRect | null;
   activeAnchorId: string | null;
-  hoverPreview: HoverPreview | null;
   hoveredAnchorId: string | null;
-  isHoverPreviewEnabled: boolean;
   isPanelOpen: boolean;
   openPanelOverview: () => void;
   closePanel: () => void;
@@ -61,15 +59,15 @@ type ThreadChatContextValue = {
   openDraftPanelFromAnchor: (anchorId: string) => void;
   closeSelectionAction: () => void;
   closeThreadPanel: () => void;
-  previewAnchorCard: (anchorId: string, rect: DOMRect) => void;
   expandThreadPanel: () => void;
+  createSubthreadFromSelection: (
+    selection: SelectionDraft,
+    question: string,
+  ) => void;
   createSubthreadFromPanel: (question: string) => void;
   openAnchor: (anchorId: string, rect?: DOMRect) => void;
   openSubthread: (anchorId: string, subthreadId: string) => void;
   getSubthreadChat: (subthreadId: string) => Chat<UIMessage> | null;
-  previewAnchor: (anchorId: string, rect: DOMRect) => void;
-  cancelPreviewClose: () => void;
-  schedulePreviewClose: () => void;
   clearPreview: () => void;
   resetDemo: () => void;
   updateSubthread: (
@@ -95,6 +93,7 @@ const createInlineTransport = (baseMessages: UIMessage[]) =>
         messageId: options.messageId,
         trigger: options.trigger,
         messages: toRequestSafeMessages([...baseMessages, ...options.messages]),
+        modelId: INLINE_THREAD_MODEL_ID,
         system: INLINE_THREAD_SYSTEM_PROMPT,
       },
     }),
@@ -104,6 +103,20 @@ const findMessageBody = (target: Node | null) => {
   const element =
     target instanceof HTMLElement ? target : (target?.parentElement ?? null);
   return element?.closest<HTMLElement>("[data-thread-chat-body]") ?? null;
+};
+
+const getStableSelectionRect = (range: Range) => {
+  const rects = Array.from(range.getClientRects()).filter(
+    (rect) => rect.width > 0 && rect.height > 0,
+  );
+
+  if (rects.length === 0) return range.getBoundingClientRect();
+
+  const top = Math.min(...rects.map((rect) => rect.top));
+  const right = Math.max(...rects.map((rect) => rect.right));
+  const bottom = Math.max(...rects.map((rect) => rect.bottom));
+  const left = Math.min(...rects.map((rect) => rect.left));
+  return new DOMRect(left, top, right - left, bottom - top);
 };
 
 const getRuntimeMessageText = (
@@ -163,7 +176,9 @@ export function ThreadChatProvider({
   onResetMainMessages: () => void;
 }>) {
   const subthreadSessionsRef = useRef(new Map<string, SubthreadSession>());
-  const previewCloseTimeoutRef = useRef<number | null>(null);
+  const selectionClearTimeoutRef = useRef<number | null>(null);
+  const isPointerSelectingRef = useRef(false);
+  const pendingSelectionActionRef = useRef<SelectionAction | null>(null);
   const [state, setState] = useState<PersistedInlineState>(EMPTY_INLINE_STATE);
   const [isStateHydrated, setIsStateHydrated] = useState(false);
   const [selectionAction, setSelectionAction] =
@@ -171,12 +186,8 @@ export function ThreadChatProvider({
   const [activeThreadPanel, setActiveThreadPanel] =
     useState<ActiveThreadPanel | null>(null);
   const [activePanelRect, setActivePanelRect] = useState<DOMRect | null>(null);
-  const [hoverPreview, setHoverPreview] = useState<HoverPreview | null>(null);
   const [hoveredAnchorId, setHoveredAnchorId] = useState<string | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
-  const isHoverPreviewEnabled = useMediaQuery(
-    "(min-width: 1024px) and (hover: hover) and (pointer: fine)",
-  );
 
   const activeAnchorId =
     activeThreadPanel?.kind === "thread"
@@ -185,25 +196,9 @@ export function ThreadChatProvider({
         ? (activeThreadPanel.selection.anchorId ?? null)
         : null;
 
-  const cancelPreviewClose = useCallback(() => {
-    if (previewCloseTimeoutRef.current === null) return;
-    window.clearTimeout(previewCloseTimeoutRef.current);
-    previewCloseTimeoutRef.current = null;
-  }, []);
-
   const clearPreview = useCallback(() => {
-    cancelPreviewClose();
     setHoveredAnchorId(null);
-    setHoverPreview(null);
-  }, [cancelPreviewClose]);
-
-  const schedulePreviewClose = useCallback(() => {
-    cancelPreviewClose();
-    previewCloseTimeoutRef.current = window.setTimeout(() => {
-      clearPreview();
-      previewCloseTimeoutRef.current = null;
-    }, 100);
-  }, [cancelPreviewClose, clearPreview]);
+  }, []);
 
   const syncSubthreadSession = useCallback(
     (subthreadId: string, chat: Chat<UIMessage>) => {
@@ -331,26 +326,81 @@ export function ThreadChatProvider({
   }, []);
 
   useEffect(() => {
-    const handleSelectionChange = () => {
-      const selection = window.getSelection();
-      if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-        setSelectionAction(null);
+    const clearSelectionAction = () => {
+      pendingSelectionActionRef.current = null;
+      setSelectionAction(null);
+    };
+
+    const publishSelectionAction = (
+      action: SelectionAction,
+      trigger: SelectionPublishTrigger,
+    ) => {
+      if (
+        !shouldPublishSelectionAction({
+          isPointerSelecting: isPointerSelectingRef.current,
+          trigger,
+        })
+      ) {
+        pendingSelectionActionRef.current = action;
         return;
+      }
+
+      pendingSelectionActionRef.current = null;
+      setSelectionAction(action);
+    };
+
+    const handleSelectionChange = (
+      trigger: SelectionPublishTrigger = "selectionchange",
+    ) => {
+      const selection = window.getSelection();
+      const activeElement = document.activeElement;
+      if (
+        activeElement instanceof HTMLElement &&
+        activeElement.closest(
+          "[data-thread-chat-panel],[data-thread-question-popover]",
+        )
+      ) {
+        return;
+      }
+
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+        if (selectionClearTimeoutRef.current !== null) {
+          window.clearTimeout(selectionClearTimeoutRef.current);
+        }
+        selectionClearTimeoutRef.current = window.setTimeout(() => {
+          const focused = document.activeElement;
+          if (
+            focused instanceof HTMLElement &&
+            focused.closest(
+              "[data-thread-chat-panel],[data-thread-question-popover]",
+            )
+          ) {
+            return;
+          }
+          clearSelectionAction();
+          selectionClearTimeoutRef.current = null;
+        }, 260);
+        return;
+      }
+
+      if (selectionClearTimeoutRef.current !== null) {
+        window.clearTimeout(selectionClearTimeoutRef.current);
+        selectionClearTimeoutRef.current = null;
       }
 
       const range = selection.getRangeAt(0);
       const body = findMessageBody(range.commonAncestorContainer);
       if (!body) {
-        setSelectionAction(null);
+        clearSelectionAction();
         return;
       }
 
       if (
         body.closest(
-          "[data-thread-chat-panel],[data-thread-chat-hover-preview],[data-slot='sheet-content']",
+          "[data-thread-chat-panel],[data-slot='sheet-content']",
         )
       ) {
-        setSelectionAction(null);
+        clearSelectionAction();
         return;
       }
 
@@ -358,28 +408,61 @@ export function ThreadChatProvider({
       const messageId = body.dataset.messageId;
       const role = body.dataset.role;
       const offsets = getSelectionOffsets(body, range);
+      const rect = getStableSelectionRect(range);
       if (!selectedText || !messageId || !offsets) {
-        setSelectionAction(null);
+        clearSelectionAction();
         return;
       }
 
       const messageRole = role === "user" ? "user" : "assistant";
-      setSelectionAction({
-        rect: range.getBoundingClientRect(),
-        selection: {
-          messageId,
-          messageRole,
-          selectedText,
-          startOffset: offsets.startOffset,
-          endOffset: offsets.endOffset,
-          rect: range.getBoundingClientRect(),
+      publishSelectionAction(
+        {
+          rect,
+          selection: {
+            messageId,
+            messageRole,
+            selectedText,
+            startOffset: offsets.startOffset,
+            endOffset: offsets.endOffset,
+            rect,
+          },
         },
-      });
+        trigger,
+      );
     };
 
-    document.addEventListener("selectionchange", handleSelectionChange);
-    return () =>
-      document.removeEventListener("selectionchange", handleSelectionChange);
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!findMessageBody(target)) return;
+      isPointerSelectingRef.current = true;
+      pendingSelectionActionRef.current = null;
+    };
+
+    const handlePointerSelectionEnd = () => {
+      if (!isPointerSelectingRef.current) return;
+      isPointerSelectingRef.current = false;
+      handleSelectionChange("selectionend");
+    };
+
+    const handleDocumentSelectionChange = () => handleSelectionChange();
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("pointerup", handlePointerSelectionEnd);
+    document.addEventListener("pointercancel", handlePointerSelectionEnd);
+    document.addEventListener("selectionchange", handleDocumentSelectionChange);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("pointerup", handlePointerSelectionEnd);
+      document.removeEventListener("pointercancel", handlePointerSelectionEnd);
+      document.removeEventListener(
+        "selectionchange",
+        handleDocumentSelectionChange,
+      );
+      if (selectionClearTimeoutRef.current !== null) {
+        window.clearTimeout(selectionClearTimeoutRef.current);
+        selectionClearTimeoutRef.current = null;
+      }
+    };
   }, []);
 
   const openPanelOverview = useCallback(() => {
@@ -391,6 +474,7 @@ export function ThreadChatProvider({
   const closePanel = useCallback(() => {
     setIsPanelOpen(false);
     setActivePanelRect(null);
+    setActiveThreadPanel(null);
   }, []);
 
   const closeSelectionAction = useCallback(() => {
@@ -459,39 +543,17 @@ export function ThreadChatProvider({
     setActivePanelRect(null);
   }, []);
 
-  const previewAnchorCard = useCallback((anchorId: string, rect: DOMRect) => {
-    setActivePanelRect(rect);
-    setActiveThreadPanel((current) => {
-      if (current?.kind === "thread" && current.anchorId === anchorId) {
-        return current;
-      }
-      return current;
-    });
-  }, []);
-
-  const previewAnchor = useCallback(
-    (anchorId: string, rect: DOMRect) => {
-      if (!isHoverPreviewEnabled) return;
-      cancelPreviewClose();
-      setHoveredAnchorId(anchorId);
-      setHoverPreview({ anchorId, rect });
-    },
-    [cancelPreviewClose, isHoverPreviewEnabled],
-  );
-
   const expandThreadPanel = useCallback(() => {
     if (activeThreadPanel?.kind !== "thread") return;
     setIsPanelOpen(true);
   }, [activeThreadPanel]);
 
-  const createSubthreadFromPanel = useCallback(
-    (question: string) => {
-      if (activeThreadPanel?.kind !== "draft") return;
+  const createSubthreadFromSelection = useCallback(
+    (selection: SelectionDraft, question: string) => {
       const value = question.trim();
       if (!value) return;
 
       const now = new Date().toISOString();
-      const selection = activeThreadPanel.selection;
       const anchorId = selection.anchorId ?? createId("anchor");
       const subthreadId = createId("subthread");
       const seedMessageId = createId("inline-seed");
@@ -540,8 +602,18 @@ export function ThreadChatProvider({
       setActivePanelRect(selection.rect);
       setActiveThreadPanel({ kind: "thread", anchorId, subthreadId });
       setIsPanelOpen(true);
+      setSelectionAction(null);
+      window.getSelection()?.removeAllRanges();
     },
-    [activeThreadPanel, mainMessages],
+    [mainMessages],
+  );
+
+  const createSubthreadFromPanel = useCallback(
+    (question: string) => {
+      if (activeThreadPanel?.kind !== "draft") return;
+      createSubthreadFromSelection(activeThreadPanel.selection, question);
+    },
+    [activeThreadPanel, createSubthreadFromSelection],
   );
 
   const getSubthreadChat = useCallback(
@@ -583,7 +655,6 @@ export function ThreadChatProvider({
     setSelectionAction(null);
     setActiveThreadPanel(null);
     setActivePanelRect(null);
-    setHoverPreview(null);
     setHoveredAnchorId(null);
     setIsPanelOpen(false);
     writeJsonStorage(INLINE_STATE_KEY, EMPTY_INLINE_STATE);
@@ -597,9 +668,7 @@ export function ThreadChatProvider({
       activeThreadPanel,
       activePanelRect,
       activeAnchorId,
-      hoverPreview,
       hoveredAnchorId,
-      isHoverPreviewEnabled,
       isPanelOpen,
       openPanelOverview,
       closePanel,
@@ -607,15 +676,12 @@ export function ThreadChatProvider({
       openDraftPanelFromAnchor,
       closeSelectionAction,
       closeThreadPanel,
-      previewAnchorCard,
       expandThreadPanel,
+      createSubthreadFromSelection,
       createSubthreadFromPanel,
       openAnchor,
       openSubthread,
       getSubthreadChat,
-      previewAnchor,
-      cancelPreviewClose,
-      schedulePreviewClose,
       clearPreview,
       resetDemo,
       updateSubthread,
@@ -627,9 +693,7 @@ export function ThreadChatProvider({
       activeThreadPanel,
       activePanelRect,
       activeAnchorId,
-      hoverPreview,
       hoveredAnchorId,
-      isHoverPreviewEnabled,
       isPanelOpen,
       openPanelOverview,
       closePanel,
@@ -637,15 +701,12 @@ export function ThreadChatProvider({
       openDraftPanelFromAnchor,
       closeSelectionAction,
       closeThreadPanel,
-      previewAnchorCard,
       expandThreadPanel,
+      createSubthreadFromSelection,
       createSubthreadFromPanel,
       openAnchor,
       openSubthread,
       getSubthreadChat,
-      previewAnchor,
-      cancelPreviewClose,
-      schedulePreviewClose,
       clearPreview,
       resetDemo,
       updateSubthread,

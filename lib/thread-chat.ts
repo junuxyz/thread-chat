@@ -4,8 +4,10 @@ import type { UIMessage } from "@ai-sdk/react";
 
 export const INLINE_STATE_KEY = "thread-chat:inline-state";
 
+export const INLINE_THREAD_MODEL_ID = "codex-gpt-5.5";
+
 export const INLINE_THREAD_SYSTEM_PROMPT =
-  "Based on the quoted passage, answer as a helpful tutor. Explain simply, keep it short, direct, and grounded in the conversation context.";
+  "You are ChatGPT answering an inline thread inside a larger chat. Use only the supplied conversation context up to the highlighted message. Explain like a helpful tutor, keep it short, direct, and easy to understand.";
 
 export type StoredAnchor = {
   id: string;
@@ -117,7 +119,12 @@ export const createInlineSeedMessage = (
 ): UIMessage => ({
   id: seedMessageId,
   role: "user",
-  parts: [{ type: "text", text: question }],
+  parts: [
+    {
+      type: "text",
+      text: `Based on the content, I have a question about "${anchor.selectedText}". Question: "${question}". Explain in a helpful manner, tutor, explain very easily. Keep it short and straight to the point.`,
+    },
+  ],
   metadata: {
     custom: {
       quote: {
