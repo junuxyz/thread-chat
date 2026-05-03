@@ -11,6 +11,7 @@ import {
   getMergedHighlightRects,
   getHighlightWrapRange,
   migrateChatHistoryState,
+  migrateInlineState,
   migrateMainChatState,
   removeChatFromHistory,
   upsertMainChatHistory,
@@ -32,6 +33,49 @@ const assistantMessage = {
   role: "assistant",
   parts: [{ type: "text", text: "Hi there" }],
 } as const;
+
+test("migrates inline subthreads with a default model id", () => {
+  const legacyState = {
+    anchors: {
+      anchor_1: {
+        id: "anchor_1",
+        messageId: "user-1",
+        messageRole: "user",
+        selectedText: "Hello",
+        startOffset: 0,
+        endOffset: 5,
+        createdAt: "2026-05-02T12:00:00.000Z",
+        updatedAt: "2026-05-02T12:00:00.000Z",
+        latestSubthreadId: "subthread_1",
+        subthreadIds: ["subthread_1"],
+      },
+    },
+    subthreads: {
+      subthread_1: {
+        id: "subthread_1",
+        anchorId: "anchor_1",
+        question: "Explain",
+        messages: [],
+        baseMessages: [],
+        seedMessageId: "inline-seed-1",
+        seedRequestState: "complete",
+        status: "idle",
+        createdAt: "2026-05-02T12:00:00.000Z",
+        updatedAt: "2026-05-02T12:00:00.000Z",
+      },
+    },
+  } as unknown as Parameters<typeof migrateInlineState>[0];
+
+  const migrated = migrateInlineState(
+    legacyState,
+    [userMessage] as unknown as Parameters<typeof migrateInlineState>[1],
+  );
+
+  assert.equal(
+    migrated.subthreads.subthread_1?.modelId,
+    INLINE_THREAD_MODEL_ID,
+  );
+});
 
 test("migrates persisted main chat messages", () => {
   const persisted: PersistedMainChatState = {

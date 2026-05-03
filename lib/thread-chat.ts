@@ -1,13 +1,14 @@
 "use client";
 
 import type { UIMessage } from "@ai-sdk/react";
+import { resolveModelId, type LocalModelId } from "./local-models.ts";
 
 export const INLINE_STATE_KEY = "thread-chat:inline-state";
 export const MAIN_CHAT_STATE_KEY = "thread-chat:main-chat-state";
 export const CHAT_HISTORY_STATE_KEY = "thread-chat:chat-history-state";
 export const CURRENT_CHAT_ID_KEY = "thread-chat:current-chat-id";
 
-export const INLINE_THREAD_MODEL_ID = "codex-gpt-5.3-codex-spark";
+export const INLINE_THREAD_MODEL_ID: LocalModelId = "codex-gpt-5.3-codex-spark";
 
 export const INLINE_THREAD_SYSTEM_PROMPT =
   "You are ChatGPT answering an inline thread inside a larger chat. Use only the supplied conversation context up to the highlighted message. Explain like a helpful tutor, keep it short, direct, and easy to understand.";
@@ -29,6 +30,7 @@ export type StoredSubthread = {
   id: string;
   anchorId: string;
   question: string;
+  modelId: LocalModelId;
   messages: UIMessage[];
   baseMessages: UIMessage[];
   seedMessageId: string;
@@ -279,7 +281,14 @@ export const migrateInlineState = (
   const subthreads = Object.fromEntries(
     Object.entries(state.subthreads).map(([id, subthread]) => {
       const legacy = subthread as Partial<StoredSubthread> & StoredSubthread;
-      if (legacy.baseMessages && legacy.seedMessageId) return [id, subthread];
+      const modelId = resolveModelId(legacy.modelId ?? INLINE_THREAD_MODEL_ID);
+
+      if (legacy.baseMessages && legacy.seedMessageId) {
+        if (legacy.modelId === modelId) return [id, subthread];
+
+        changed = true;
+        return [id, { ...subthread, modelId }];
+      }
 
       const anchor = state.anchors[subthread.anchorId];
       if (!anchor) return [id, subthread];
@@ -290,6 +299,7 @@ export const migrateInlineState = (
         id,
         {
           ...subthread,
+          modelId,
           baseMessages: sliceMessagesUntil(mainMessages, anchor.messageId),
           seedMessageId,
           seedRequestState:

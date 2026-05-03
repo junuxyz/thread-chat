@@ -31,6 +31,7 @@ import {
   type StoredAnchor,
   type StoredSubthread,
 } from "@/lib/thread-chat";
+import type { LocalModelId } from "@/lib/local-models";
 import {
   shouldPublishSelectionAction,
   type SelectionPublishTrigger,
@@ -64,8 +65,9 @@ type ThreadChatContextValue = {
   createSubthreadFromSelection: (
     selection: SelectionDraft,
     question: string,
+    modelId?: LocalModelId,
   ) => void;
-  createSubthreadFromPanel: (question: string) => void;
+  createSubthreadFromPanel: (question: string, modelId?: LocalModelId) => void;
   openAnchor: (anchorId: string, rect?: DOMRect) => void;
   openSubthread: (anchorId: string, subthreadId: string) => void;
   getSubthreadChat: (subthreadId: string) => Chat<UIMessage> | null;
@@ -85,7 +87,10 @@ type SubthreadSession = {
 
 const ThreadChatContext = createContext<ThreadChatContextValue | null>(null);
 
-const createInlineTransport = (baseMessages: UIMessage[]) =>
+const createInlineTransport = (
+  baseMessages: UIMessage[],
+  getModelId: () => LocalModelId,
+) =>
   new DefaultChatTransport<UIMessage>({
     api: "/api/chat",
     prepareSendMessagesRequest: async (options) => ({
@@ -94,7 +99,7 @@ const createInlineTransport = (baseMessages: UIMessage[]) =>
         messageId: options.messageId,
         trigger: options.trigger,
         messages: toRequestSafeMessages([...baseMessages, ...options.messages]),
-        modelId: INLINE_THREAD_MODEL_ID,
+        modelId: getModelId(),
         system: INLINE_THREAD_SYSTEM_PROMPT,
       },
     }),
@@ -177,6 +182,7 @@ export function ThreadChatProvider({
   onResetMainMessages: () => void;
 }>) {
   const subthreadSessionsRef = useRef(new Map<string, SubthreadSession>());
+  const subthreadModelIdsRef = useRef<Record<string, LocalModelId>>({});
   const selectionClearTimeoutRef = useRef<number | null>(null);
   const isPointerSelectingRef = useRef(false);
   const pendingSelectionActionRef = useRef<SelectionAction | null>(null);
@@ -196,6 +202,13 @@ export function ThreadChatProvider({
       : activeThreadPanel?.kind === "draft"
         ? (activeThreadPanel.selection.anchorId ?? null)
         : null;
+
+  subthreadModelIdsRef.current = Object.fromEntries(
+    Object.values(state.subthreads).map((subthread) => [
+      subthread.id,
+      subthread.modelId,
+    ]),
+  );
 
   const clearPreview = useCallback(() => {
     setHoveredAnchorId(null);
@@ -251,7 +264,10 @@ export function ThreadChatProvider({
 
       const chat = new Chat<UIMessage>({
         id: subthread.id,
-        transport: createInlineTransport(subthread.baseMessages),
+        transport: createInlineTransport(
+          subthread.baseMessages,
+          () => subthreadModelIdsRef.current[subthread.id] ?? INLINE_THREAD_MODEL_ID,
+        ),
         messages: subthread.messages,
       });
       const sync = () => syncSubthreadSession(subthread.id, chat);
@@ -550,7 +566,7 @@ export function ThreadChatProvider({
   }, [activeThreadPanel]);
 
   const createSubthreadFromSelection = useCallback(
-    (selection: SelectionDraft, question: string) => {
+    (selection: SelectionDraft, question: string, modelId = INLINE_THREAD_MODEL_ID) => {
       const value = question.trim();
       if (!value) return;
 
@@ -585,6 +601,7 @@ export function ThreadChatProvider({
           id: subthreadId,
           anchorId,
           question: value,
+          modelId,
           messages: [createInlineSeedMessage(seedMessageId, value, anchor)],
           baseMessages: sliceMessagesUntil(mainMessages, selection.messageId),
           seedMessageId,
@@ -610,9 +627,9 @@ export function ThreadChatProvider({
   );
 
   const createSubthreadFromPanel = useCallback(
-    (question: string) => {
+    (question: string, modelId?: LocalModelId) => {
       if (activeThreadPanel?.kind !== "draft") return;
-      createSubthreadFromSelection(activeThreadPanel.selection, question);
+      createSubthreadFromSelection(activeThreadPanel.selection, question, modelId);
     },
     [activeThreadPanel, createSubthreadFromSelection],
   );

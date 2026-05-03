@@ -496,6 +496,31 @@ function ReasoningStatus({
   );
 }
 
+function LoadingResponse({ variant }: Readonly<{ variant: "main" | "thread" }>) {
+  const isThread = variant === "thread";
+
+  return (
+    <div
+      className={`loading-response loading-response-${variant}`}
+      role="status"
+      aria-live="polite"
+      aria-label="thread-chat is preparing a response"
+    >
+      <div className="loading-response-header">
+        <span className="loading-response-orbit" aria-hidden="true">
+          <BrainCircuit size={isThread ? 13 : 15} strokeWidth={1.85} />
+        </span>
+        <span>{isThread ? "Working" : "Drafting response"}</span>
+      </div>
+      <div className="loading-response-lines" aria-hidden="true">
+        <span />
+        <span />
+        {!isThread ? <span /> : null}
+      </div>
+    </div>
+  );
+}
+
 function MessagePartMarkdown({ message }: Readonly<{ message: UIMessage }>) {
   const text = extractText(message);
   const showReasoning = hasReasoning(message);
@@ -587,8 +612,11 @@ function ThreadPanel() {
     getSubthreadChat,
     createSubthreadFromPanel,
     closePanel,
+    updateSubthread,
   } = useThreadChat();
   const [draft, setDraft] = useState("");
+  const [draftModelId, setDraftModelId] =
+    useState<LocalModelId>(DEFAULT_MODEL_ID);
   const [panelChat, setPanelChat] =
     useState<ReturnType<typeof getSubthreadChat>>(null);
   const panelSubthreadId =
@@ -596,6 +624,7 @@ function ThreadPanel() {
 
   useEffect(() => {
     setDraft("");
+    setDraftModelId(DEFAULT_MODEL_ID);
   }, [activeThreadPanel]);
 
   useEffect(() => {
@@ -617,7 +646,7 @@ function ThreadPanel() {
         style={getFloatingStyle(activePanelRect, 520)}
         onSubmit={(event) => {
           event.preventDefault();
-          createSubthreadFromPanel(draft);
+          createSubthreadFromPanel(draft, draftModelId);
         }}
       >
         <header className="thread-panel-header">
@@ -644,11 +673,25 @@ function ThreadPanel() {
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              createSubthreadFromPanel(draft);
+              createSubthreadFromPanel(draft, draftModelId);
             }
           }}
         />
         <div className="thread-panel-footer">
+          <select
+            aria-label="Thread model"
+            className="thread-model-selector"
+            value={draftModelId}
+            onChange={(event) =>
+              setDraftModelId(event.target.value as LocalModelId)
+            }
+          >
+            {LOCAL_MODEL_OPTIONS.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.label}
+              </option>
+            ))}
+          </select>
           <button
             aria-label="Create thread"
             disabled={draft.trim().length === 0}
@@ -670,6 +713,13 @@ function ThreadPanel() {
     (message) => message.id !== subthread.seedMessageId,
   );
   const isRunning = subthread.status === "running";
+  const changeThreadModel = (modelId: LocalModelId) => {
+    updateSubthread(subthread.id, (current) => ({
+      ...current,
+      modelId,
+      updatedAt: new Date().toISOString(),
+    }));
+  };
 
   return (
     <section
@@ -709,9 +759,7 @@ function ThreadPanel() {
         ))}
         {isRunning ? (
           <div className="thread-reply thread-reply-pending">
-            <span />
-            <span />
-            <span />
+            <LoadingResponse variant="thread" />
           </div>
         ) : null}
       </div>
@@ -731,6 +779,20 @@ function ThreadPanel() {
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
         />
+        <select
+          aria-label="Thread model"
+          className="thread-model-selector"
+          value={subthread.modelId}
+          onChange={(event) =>
+            changeThreadModel(event.target.value as LocalModelId)
+          }
+        >
+          {LOCAL_MODEL_OPTIONS.map((model) => (
+            <option key={model.id} value={model.id}>
+              {model.label}
+            </option>
+          ))}
+        </select>
         <button
           aria-label="Send thread reply"
           disabled={draft.trim().length === 0}
@@ -1199,14 +1261,7 @@ export default function Home() {
               )}
               {isBusy && messages[messages.length - 1]?.role === "user" ? (
                 <article className="assistant-message assistant-message-pending">
-                  <div
-                    className="typing-indicator"
-                    aria-label="thread-chat is typing"
-                  >
-                    <span />
-                    <span />
-                    <span />
-                  </div>
+                  <LoadingResponse variant="main" />
                 </article>
               ) : null}
               {error ? (

@@ -54,3 +54,37 @@ test("reasoning status renders as a compact thinking control", () => {
   assert.match(statusRule, /font-size:\s*13px/);
   assert.match(pulseRule, /animation:\s*typing-pulse/);
 });
+
+test("loading response renders as a restrained inline status", () => {
+  const loadingRule = getRule(".loading-response");
+  const orbitRule = getRule(".loading-response-orbit");
+  const linesRule = getRule(".loading-response-lines");
+  const pendingRule = getRule(".assistant-message-pending");
+
+  assert.match(loadingRule, /width:\s*fit-content/);
+  assert.match(loadingRule, /color:\s*var\(--text-muted\)/);
+  assert.match(orbitRule, /animation:\s*loading-soft-pulse/);
+  assert.match(linesRule, /display:\s*none/);
+  assert.match(pendingRule, /min-height:\s*104px/);
+});
+
+test("thread assistant replies use stable width and send icons contrast", () => {
+  const assistantReplyRule = getRule(".thread-reply[data-role=\"assistant\"]");
+  const userReplyRule = getRule(".thread-reply[data-role=\"user\"]");
+  const sendRule = getRule(".thread-reply-form button,\n.thread-panel-footer button");
+
+  assert.match(assistantReplyRule, /width:\s*100%/);
+  assert.match(userReplyRule, /max-width:\s*84%/);
+  assert.match(sendRule, /background:\s*rgb\(255 255 255 \/ 0\.92\)/);
+  assert.match(sendRule, /color:\s*var\(--bg-canvas\)/);
+});
+
+test("thread model selector fits the compact reply bar", () => {
+  const selectorRule = getRule(".thread-model-selector");
+  const footerRule = getRule(".thread-panel-footer");
+
+  assert.match(selectorRule, /width:\s*96px/);
+  assert.match(selectorRule, /color:\s*var\(--text-muted\)/);
+  assert.match(selectorRule, /text-align-last:\s*right/);
+  assert.match(footerRule, /gap:\s*10px/);
+});
