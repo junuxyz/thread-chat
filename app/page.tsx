@@ -10,6 +10,7 @@ import {
   Minus,
   PanelLeft,
   Plus,
+  Quote,
   RefreshCcw,
   Send,
   Square,
@@ -21,6 +22,7 @@ import {
 import { useChat, type UIMessage } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   DEFAULT_MODEL_ID,
   LOCAL_MODEL_OPTIONS,
@@ -36,7 +38,10 @@ import {
   EMPTY_CHAT_HISTORY_STATE,
   EMPTY_MAIN_CHAT_STATE,
   MAIN_CHAT_STATE_KEY,
+  createQuotedComposerMessage,
   createId,
+  getSelectedMarkdownText,
+  getSelectionOffsets,
   migrateChatHistoryState,
   migrateMainChatState,
   readJsonStorage,
@@ -318,6 +323,24 @@ function getFloatingStyle(rect: DOMRect | null, width: number, height = 220) {
   return { left, top, width };
 }
 
+function getStableSelectionRect(range: Range) {
+  const rects = Array.from(range.getClientRects()).filter(
+    (rect) => rect.width > 0 && rect.height > 0,
+  );
+
+  if (rects.length === 0) return range.getBoundingClientRect();
+
+  const top = Math.min(...rects.map((rect) => rect.top));
+  const right = Math.max(...rects.map((rect) => rect.right));
+  const bottom = Math.max(...rects.map((rect) => rect.bottom));
+  const left = Math.min(...rects.map((rect) => rect.left));
+  return new DOMRect(left, top, right - left, bottom - top);
+}
+
+function clearWindowSelection() {
+  window.getSelection()?.removeAllRanges();
+}
+
 function ThreadAwareMessageBody({
   message,
   className,
@@ -551,6 +574,90 @@ function UserMessage({ message }: Readonly<{ message: UIMessage }>) {
   );
 }
 
+type ThreadPanelQuoteDraft = {
+  contentId: string;
+  selectedText: string;
+  startOffset: number;
+  endOffset: number;
+  rect: DOMRect;
+};
+
+function ThreadSelectableContent({
+  children,
+  className,
+  contentId,
+  dataRole,
+  onSelectQuote,
+}: Readonly<{
+  children: React.ReactNode;
+  className: string;
+  contentId: string;
+  dataRole?: string;
+  onSelectQuote: (selection: ThreadPanelQuoteDraft) => void;
+}>) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  const publishSelection = () => {
+    const body = bodyRef.current;
+    const selection = window.getSelection();
+    if (!body || !selection || selection.isCollapsed || selection.rangeCount === 0) {
+      return;
+    }
+
+    const range = selection.getRangeAt(0);
+    if (!body.contains(range.commonAncestorContainer)) return;
+
+    const selectedText = getSelectedMarkdownText(range);
+    const offsets = getSelectionOffsets(body, range);
+    if (!selectedText || !offsets) return;
+
+    onSelectQuote({
+      contentId,
+      selectedText,
+      startOffset: offsets.startOffset,
+      endOffset: offsets.endOffset,
+      rect: getStableSelectionRect(range),
+    });
+  };
+
+  return (
+    <div
+      ref={bodyRef}
+      className={className}
+      data-role={dataRole}
+      data-thread-panel-selectable
+      onKeyUp={publishSelection}
+      onPointerUp={publishSelection}
+    >
+      {children}
+    </div>
+  );
+}
+
+function ThreadInlineQuotePopover({
+  selection,
+  onAsk,
+}: Readonly<{
+  selection: ThreadPanelQuoteDraft | null;
+  onAsk: (selection: ThreadPanelQuoteDraft) => void;
+}>) {
+  if (!selection || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      className="thread-inline-quote-popover thread-chat-floating-card thread-chat-float-in"
+      data-thread-inline-quote-popover
+      style={getFloatingStyle(selection.rect, 154, 40)}
+    >
+      <button type="button" onClick={() => onAsk(selection)}>
+        <Quote size={13} strokeWidth={2.2} />
+        <span>Ask thread-chat</span>
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
 function ThreadQuestionPopover() {
   const {
     selectionAction,
@@ -579,7 +686,7 @@ function ThreadQuestionPopover() {
         createSubthreadFromSelection(selectionAction.selection, question);
         setQuestion("");
       }}
-      >
+    >
       <input
         ref={inputRef}
         aria-label="Thread question"
@@ -615,16 +722,25 @@ function ThreadPanel() {
     updateSubthread,
   } = useThreadChat();
   const [draft, setDraft] = useState("");
+  const [pendingQuoteSelection, setPendingQuoteSelection] =
+    useState<ThreadPanelQuoteDraft | null>(null);
+  const [replyQuote, setReplyQuote] = useState<ThreadPanelQuoteDraft | null>(
+    null,
+  );
   const [draftModelId, setDraftModelId] =
     useState<LocalModelId>(DEFAULT_MODEL_ID);
   const [panelChat, setPanelChat] =
     useState<ReturnType<typeof getSubthreadChat>>(null);
+  const replyFormRef = useRef<HTMLFormElement | null>(null);
+  const replyInputRef = useRef<HTMLInputElement | null>(null);
   const panelSubthreadId =
     activeThreadPanel?.kind === "thread" ? activeThreadPanel.subthreadId : null;
 
   useEffect(() => {
     setDraft("");
     setDraftModelId(DEFAULT_MODEL_ID);
+    setPendingQuoteSelection(null);
+    setReplyQuote(null);
   }, [activeThreadPanel]);
 
   useEffect(() => {
@@ -635,6 +751,24 @@ function ThreadPanel() {
 
     setPanelChat(getSubthreadChat(panelSubthreadId));
   }, [getSubthreadChat, panelSubthreadId]);
+
+  useEffect(() => {
+    if (!pendingQuoteSelection) return;
+
+    const clearPendingQuoteOnOutsideClick = (event: PointerEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest("[data-thread-inline-quote-popover]")) return;
+      setPendingQuoteSelection(null);
+      clearWindowSelection();
+    };
+
+    document.addEventListener("pointerdown", clearPendingQuoteOnOutsideClick);
+    return () =>
+      document.removeEventListener(
+        "pointerdown",
+        clearPendingQuoteOnOutsideClick,
+      );
+  }, [pendingQuoteSelection]);
 
   if (!activeThreadPanel) return null;
 
@@ -720,6 +854,18 @@ function ThreadPanel() {
       updatedAt: new Date().toISOString(),
     }));
   };
+  const attachThreadQuote = (selection: ThreadPanelQuoteDraft) => {
+    setReplyQuote(selection);
+    setPendingQuoteSelection(null);
+    clearWindowSelection();
+    window.requestAnimationFrame(() => {
+      replyFormRef.current?.scrollIntoView({
+        block: "end",
+        behavior: "smooth",
+      });
+      replyInputRef.current?.focus();
+    });
+  };
 
   return (
     <section
@@ -740,22 +886,32 @@ function ThreadPanel() {
           <X size={15} strokeWidth={2} />
         </button>
       </header>
-      <div className="thread-quote">
+      <ThreadSelectableContent
+        className="thread-quote"
+        contentId="thread-anchor"
+        onSelectQuote={setPendingQuoteSelection}
+      >
         <ThreadQuoteMarkdown text={anchor.selectedText} />
-      </div>
-      <div className="thread-question">
+      </ThreadSelectableContent>
+      <ThreadSelectableContent
+        className="thread-question"
+        contentId="thread-question"
+        onSelectQuote={setPendingQuoteSelection}
+      >
         <span>Question</span>
-        {subthread.question}
-      </div>
+        <ThreadChatMarkdown text={subthread.question} />
+      </ThreadSelectableContent>
       <div className="thread-replies">
         {visibleMessages.map((message) => (
-          <div
+          <ThreadSelectableContent
             key={message.id}
             className="thread-reply"
-            data-role={message.role}
+            contentId={`thread-message:${message.id}`}
+            dataRole={message.role}
+            onSelectQuote={setPendingQuoteSelection}
           >
             <MessagePartMarkdown message={message} />
-          </div>
+          </ThreadSelectableContent>
         ))}
         {isRunning ? (
           <div className="thread-reply thread-reply-pending">
@@ -763,43 +919,66 @@ function ThreadPanel() {
           </div>
         ) : null}
       </div>
+      <ThreadInlineQuotePopover
+        selection={pendingQuoteSelection}
+        onAsk={attachThreadQuote}
+      />
       <form
+        ref={replyFormRef}
         className="thread-reply-form"
         onSubmit={(event) => {
           event.preventDefault();
           const value = draft.trim();
           if (!value) return;
+          const outgoingText = replyQuote
+            ? createQuotedComposerMessage(replyQuote, value)
+            : value;
           setDraft("");
-          void chat.sendMessage({ text: value });
+          setReplyQuote(null);
+          void chat.sendMessage({ text: outgoingText });
         }}
       >
-        <input
-          aria-label="Reply in thread"
-          placeholder="Add a reply"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-        <select
-          aria-label="Thread model"
-          className="thread-model-selector"
-          value={subthread.modelId}
-          onChange={(event) =>
-            changeThreadModel(event.target.value as LocalModelId)
-          }
-        >
-          {LOCAL_MODEL_OPTIONS.map((model) => (
-            <option key={model.id} value={model.id}>
-              {model.label}
-            </option>
-          ))}
-        </select>
-        <button
-          aria-label="Send thread reply"
-          disabled={draft.trim().length === 0}
-          type="submit"
-        >
-          <Send size={14} strokeWidth={2} />
-        </button>
+        {replyQuote ? (
+          <div className="thread-reply-quote">
+            <Quote size={15} strokeWidth={2.1} />
+            <div className="thread-reply-quote-content">
+              <ThreadChatMarkdown text={replyQuote.selectedText} />
+            </div>
+            <IconButton label="Remove quote" onClick={() => setReplyQuote(null)}>
+              <X size={15} strokeWidth={1.9} />
+            </IconButton>
+          </div>
+        ) : null}
+        <div className="thread-reply-row">
+          <input
+            ref={replyInputRef}
+            aria-label="Reply in thread"
+            placeholder="Add a reply"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <select
+            aria-label="Thread model"
+            className="thread-model-selector"
+            value={subthread.modelId}
+            onChange={(event) =>
+              changeThreadModel(event.target.value as LocalModelId)
+            }
+          >
+            {LOCAL_MODEL_OPTIONS.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.label}
+              </option>
+            ))}
+          </select>
+          <button
+            aria-label="Send thread reply"
+            disabled={draft.trim().length === 0}
+            type="submit"
+          >
+            <Send size={14} strokeWidth={2} />
+          </button>
+        </div>
       </form>
     </section>
   );
@@ -820,7 +999,7 @@ function ThreadInteractionLayer() {
       if (
         !target ||
         target.closest(
-          "[data-thread-chat-panel],[data-thread-question-popover],[data-thread-anchor-id]",
+          "[data-thread-chat-panel],[data-thread-question-popover],[data-thread-inline-quote-popover],[data-thread-anchor-id]",
         )
       ) {
         return;

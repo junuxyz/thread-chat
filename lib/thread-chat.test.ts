@@ -5,7 +5,9 @@ import {
   EMPTY_CHAT_HISTORY_STATE,
   EMPTY_MAIN_CHAT_STATE,
   INLINE_THREAD_MODEL_ID,
+  createQuotedComposerMessage,
   getHighlightFragment,
+  getHighlightTextWrapParts,
   getHighlightVisualRects,
   getLocalHighlightRange,
   getMergedHighlightRects,
@@ -20,6 +22,30 @@ import {
 
 test("uses Codex 5.3 Spark for inline thread requests", () => {
   assert.equal(INLINE_THREAD_MODEL_ID, "codex-gpt-5.3-codex-spark");
+});
+
+test("formats selected text as quoted context for the main composer", () => {
+  assert.equal(
+    createQuotedComposerMessage(
+      { selectedText: "First line\nSecond line" },
+      "What does this mean?",
+    ),
+    [
+      "Answer my question about this selected part of the conversation:",
+      "",
+      "> First line",
+      "> Second line",
+      "",
+      "What does this mean?",
+    ].join("\n"),
+  );
+});
+
+test("falls back to the plain question when quoted context is empty", () => {
+  assert.equal(
+    createQuotedComposerMessage({ selectedText: "   " }, "  Explain it  "),
+    "Explain it",
+  );
 });
 
 const userMessage = {
@@ -199,6 +225,29 @@ test("wraps a highlight spanning split text nodes as one range", () => {
       localStart: 1,
       localEnd: 2,
     },
+  );
+});
+
+test("splits highlight visual ranges by text node", () => {
+  assert.deepEqual(
+    getHighlightTextWrapParts(
+      {
+        startIndex: 0,
+        endIndex: 2,
+        localStart: 1,
+        localEnd: 2,
+      },
+      [
+        { startOffset: 0, endOffset: 3, currentLength: 3 },
+        { startOffset: 3, endOffset: 6, currentLength: 3 },
+        { startOffset: 6, endOffset: 9, currentLength: 3 },
+      ],
+    ),
+    [
+      { index: 0, localStart: 1, localEnd: 3 },
+      { index: 1, localStart: 0, localEnd: 3 },
+      { index: 2, localStart: 0, localEnd: 2 },
+    ],
   );
 });
 

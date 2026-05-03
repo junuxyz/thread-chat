@@ -84,6 +84,23 @@ export type SelectionDraft = {
   rect: DOMRect;
 };
 
+export const createQuotedComposerMessage = (
+  quote: Pick<SelectionDraft, "selectedText">,
+  question: string,
+) => {
+  const value = question.trim();
+  const selectedText = quote.selectedText.trim();
+  if (!value) return "";
+  if (!selectedText) return value;
+
+  const quotedLines = selectedText
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join("\n");
+
+  return `Answer my question about this selected part of the conversation:\n\n${quotedLines}\n\n${value}`;
+};
+
 export const createId = (prefix: string) =>
   `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -343,6 +360,19 @@ type HighlightBoundarySnapshot = {
   currentLength: number;
 };
 
+type HighlightWrapRange = {
+  startIndex: number;
+  endIndex: number;
+  localStart: number;
+  localEnd: number;
+};
+
+type HighlightTextWrapPart = {
+  index: number;
+  localStart: number;
+  localEnd: number;
+};
+
 export type HighlightFragment = "only" | "first" | "middle" | "last";
 
 type HighlightClientRect = Pick<
@@ -444,7 +474,7 @@ export const getHighlightWrapRange = (
   anchorStart: number,
   anchorEnd: number,
   boundaries: HighlightBoundarySnapshot[],
-) => {
+): HighlightWrapRange | null => {
   const matching = boundaries
     .map((boundary, index) => ({ boundary, index }))
     .filter(
@@ -479,11 +509,37 @@ export const getHighlightWrapRange = (
   };
 };
 
+export const getHighlightTextWrapParts = (
+  wrapRange: HighlightWrapRange,
+  boundaries: HighlightBoundarySnapshot[],
+): HighlightTextWrapPart[] => {
+  const parts: HighlightTextWrapPart[] = [];
+
+  for (
+    let index = wrapRange.startIndex;
+    index <= wrapRange.endIndex;
+    index += 1
+  ) {
+    const boundary = boundaries[index];
+    if (!boundary) continue;
+
+    const localStart = index === wrapRange.startIndex ? wrapRange.localStart : 0;
+    const localEnd =
+      index === wrapRange.endIndex ? wrapRange.localEnd : boundary.currentLength;
+
+    if (localEnd <= localStart) continue;
+    parts.push({ index, localStart, localEnd });
+  }
+
+  return parts;
+};
+
 const rectsShareLine = (
   first: HighlightClientRect,
   second: HighlightClientRect,
 ) => {
-  const overlap = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
+  const overlap =
+    Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
   const smallerHeight = Math.min(first.height, second.height);
   if (overlap > Math.max(1, smallerHeight * 0.45)) return true;
 
@@ -686,6 +742,27 @@ const getIntersectingMathVisualRects = (
       return rect.width > 0 && rect.height > 0 ? [rect] : [];
     });
 
+const getHighlightTextClientRects = (
+  boundaries: TextNodeBoundary[],
+  wrapRange: HighlightWrapRange,
+): DOMRect[] =>
+  getHighlightTextWrapParts(
+    wrapRange,
+    boundaries.map((boundary) => ({
+      startOffset: boundary.startOffset,
+      endOffset: boundary.endOffset,
+      currentLength: boundary.node.textContent?.length ?? 0,
+    })),
+  ).flatMap((part) => {
+    const boundary = boundaries[part.index];
+    if (!boundary?.node.isConnected) return [];
+
+    const range = document.createRange();
+    range.setStart(boundary.node, part.localStart);
+    range.setEnd(boundary.node, part.localEnd);
+    return Array.from(range.getClientRects());
+  });
+
 const wrapHighlightRange = (
   boundaries: TextNodeBoundary[],
   anchor: StoredAnchor,
@@ -717,7 +794,7 @@ const wrapHighlightRange = (
   const containerRect = container.getBoundingClientRect();
   const rects = getHighlightVisualRects(
     containerRect,
-    Array.from(range.getClientRects()),
+    getHighlightTextClientRects(boundaries, wrapRange),
     getIntersectingMathVisualRects(container, range),
   );
 
@@ -742,7 +819,7 @@ const wrapHighlightRange = (
       "aria-label",
       anchor.subthreadIds.length > 0
         ? `Open ${anchor.subthreadIds.length} thread${anchor.subthreadIds.length === 1 ? "" : "s"}`
-        : "Selected text",
+        : "Ask about selected text",
     );
     layer.append(segment);
   });

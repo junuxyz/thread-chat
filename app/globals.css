@@ -1078,6 +1078,10 @@ a,
   position: relative;
 }
 
+[data-thread-panel-selectable] {
+  position: relative;
+}
+
 .thread-chat-highlight-layer {
   position: absolute;
   inset: 0;
@@ -1154,6 +1158,7 @@ a,
 }
 
 .thread-question-popover,
+.thread-inline-quote-popover,
 .thread-panel {
   position: fixed;
   z-index: 70;
@@ -1166,7 +1171,7 @@ a,
   border-radius: 13px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
 
 .thread-question-popover input {
@@ -1194,7 +1199,7 @@ a,
   display: inline-grid;
   place-items: center;
   background: rgb(255 255 255 / 0.92);
-  color: white;
+  color: var(--bg-canvas);
   cursor: pointer;
   transition:
     background-color 140ms ease,
@@ -1203,7 +1208,7 @@ a,
 }
 
 .thread-question-popover button:not(:disabled):hover {
-  background: var(--accent-blue);
+  background: var(--text-primary);
 }
 
 .thread-question-popover button:disabled {
@@ -1211,6 +1216,38 @@ a,
   opacity: 0.4;
   background: rgb(255 255 255 / 0.06);
   color: var(--text-muted);
+}
+
+.thread-inline-quote-popover {
+  min-height: 34px;
+  padding: 0;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.thread-inline-quote-popover button {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: 620 12px/16px var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    transform 140ms ease;
+}
+
+.thread-inline-quote-popover button:hover {
+  background: rgb(255 255 255 / 0.06);
 }
 
 .thread-panel {
@@ -1302,6 +1339,16 @@ a,
   text-transform: uppercase;
 }
 
+.thread-question .thread-chat-markdown p,
+.thread-question .thread-chat-markdown li {
+  font-size: 14px;
+  line-height: 1.42;
+}
+
+.thread-question .thread-chat-markdown p {
+  margin-bottom: 8px;
+}
+
 .thread-replies {
   display: grid;
   gap: 10px;
@@ -1345,12 +1392,69 @@ a,
   padding: 7px 8px 7px 14px;
   border-top: 1px solid rgb(255 255 255 / 0.06);
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   background: rgb(0 0 0 / 0.08);
   transition:
     border-color 160ms ease,
     box-shadow 160ms ease;
+}
+
+.thread-reply-row {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.thread-reply-quote {
+  min-height: 42px;
+  padding: 8px 4px 8px 10px;
+  border-radius: 12px;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 28px;
+  align-items: start;
+  gap: 8px;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--text-primary);
+}
+
+.thread-reply-quote > svg {
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.thread-reply-quote-content {
+  min-width: 0;
+  max-height: 38px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--text-primary) 86%, var(--text-muted) 14%);
+}
+
+.thread-reply-quote-content .thread-chat-markdown p,
+.thread-reply-quote-content .thread-chat-markdown li {
+  color: inherit;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.thread-reply-quote-content .thread-chat-markdown p {
+  margin-bottom: 6px;
+}
+
+.thread-reply-quote-content .thread-chat-markdown ul,
+.thread-reply-quote-content .thread-chat-markdown ol {
+  margin: 4px 0 6px;
+}
+
+.thread-reply-quote-content .thread-chat-markdown .katex {
+  font-size: 1em;
+}
+
+.thread-reply-quote .icon-button {
+  width: 28px;
+  height: 28px;
 }
 
 .thread-reply-form:focus-within {

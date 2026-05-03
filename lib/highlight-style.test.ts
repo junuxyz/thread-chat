@@ -18,9 +18,13 @@ const getRule = (selector: string) => {
 };
 
 test("thread highlights render through an absolute overlay layer", () => {
+  const chatBodyRule = getRule("[data-thread-chat-body]");
+  const threadPanelSelectableRule = getRule("[data-thread-panel-selectable]");
   const layerRule = getRule(".thread-chat-highlight-layer");
   const segmentRule = getRule(".thread-chat-highlight-segment");
 
+  assert.match(chatBodyRule, /position:\s*relative/);
+  assert.match(threadPanelSelectableRule, /position:\s*relative/);
   assert.match(layerRule, /position:\s*absolute/);
   assert.match(layerRule, /inset:\s*0/);
   assert.match(layerRule, /overflow:\s*hidden/);
