@@ -7,11 +7,19 @@ import {
   resolveModelId,
 } from "./local-models.ts";
 
-test("defaults to Gemma4-26B for empty or unknown model ids", () => {
-  assert.equal(DEFAULT_MODEL_ID, "gemma4-26b");
-  assert.equal(resolveModelId(undefined), "gemma4-26b");
-  assert.equal(resolveModelId(""), "gemma4-26b");
-  assert.equal(resolveModelId("unknown"), "gemma4-26b");
+test("defaults to Codex 5.3 Spark for empty or unknown model ids", () => {
+  assert.equal(DEFAULT_MODEL_ID, "codex-gpt-5.3-codex-spark");
+  assert.equal(resolveModelId(undefined), "codex-gpt-5.3-codex-spark");
+  assert.equal(resolveModelId(""), "codex-gpt-5.3-codex-spark");
+  assert.equal(resolveModelId("unknown"), "codex-gpt-5.3-codex-spark");
+  assert.equal(
+    getModelOption("gemma4-26b").label,
+    "gemma-4-26B-A4B-it-GGUF",
+  );
+  assert.equal(
+    getModelOption("gemma4-26b").modelName,
+    "gemma-4-26B-A4B-it-GGUF",
+  );
 });
 
 test("resolves Codex model variants", () => {
@@ -19,6 +27,19 @@ test("resolves Codex model variants", () => {
   assert.equal(getModelOption("codex-gpt-5.5").backend, "codex");
   assert.equal(getModelOption("codex-gpt-5.5").modelName, "gpt-5.5");
   assert.equal(getModelOption("codex-gpt-5.3-codex").modelName, "gpt-5.3-codex");
+});
+
+test("resolves SuperGemma as a local OpenAI-compatible model", () => {
+  assert.equal(resolveModelId("supergemma"), "supergemma");
+  assert.equal(
+    getModelOption("supergemma").label,
+    "supergemma4-e4b-abliterated-mlx",
+  );
+  assert.equal(getModelOption("supergemma").backend, "llama");
+  assert.equal(
+    getModelOption("supergemma").modelName,
+    "supergemma4-e4b-abliterated-mlx",
+  );
 });
 
 test("converts chat messages into a Codex prompt", () => {

@@ -1,4 +1,11 @@
 import "./globals.css";
+import { IBM_Plex_Sans } from "next/font/google";
+
+const ibmPlexSans = IBM_Plex_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-ibm-plex-sans",
+});
 
 export const metadata = {
   title: "thread-chat",
@@ -12,7 +19,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body className={ibmPlexSans.variable}>{children}</body>
     </html>
   );
 }

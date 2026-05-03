@@ -5,6 +5,7 @@ export type LocalModelBackend = "llama" | "codex";
 export type LocalModelOption = {
   id:
     | "gemma4-26b"
+    | "supergemma"
     | "codex-gpt-5.5"
     | "codex-gpt-5.4"
     | "codex-gpt-5.4-mini"
@@ -18,9 +19,15 @@ export type LocalModelOption = {
 export const LOCAL_MODEL_OPTIONS = [
   {
     id: "gemma4-26b",
-    label: "Gemma4-26B",
+    label: "gemma-4-26B-A4B-it-GGUF",
     backend: "llama",
-    modelName: "gemma4-26b",
+    modelName: "gemma-4-26B-A4B-it-GGUF",
+  },
+  {
+    id: "supergemma",
+    label: "supergemma4-e4b-abliterated-mlx",
+    backend: "llama",
+    modelName: "supergemma4-e4b-abliterated-mlx",
   },
   {
     id: "codex-gpt-5.5",
@@ -56,7 +63,7 @@ export const LOCAL_MODEL_OPTIONS = [
 
 export type LocalModelId = (typeof LOCAL_MODEL_OPTIONS)[number]["id"];
 
-export const DEFAULT_MODEL_ID: LocalModelId = "gemma4-26b";
+export const DEFAULT_MODEL_ID: LocalModelId = "codex-gpt-5.3-codex-spark";
 
 const MODEL_OPTIONS_BY_ID = new Map<LocalModelId, LocalModelOption>(
   LOCAL_MODEL_OPTIONS.map((model) => [model.id, model]),

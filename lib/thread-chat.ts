@@ -3,8 +3,11 @@
 import type { UIMessage } from "@ai-sdk/react";
 
 export const INLINE_STATE_KEY = "thread-chat:inline-state";
+export const MAIN_CHAT_STATE_KEY = "thread-chat:main-chat-state";
+export const CHAT_HISTORY_STATE_KEY = "thread-chat:chat-history-state";
+export const CURRENT_CHAT_ID_KEY = "thread-chat:current-chat-id";
 
-export const INLINE_THREAD_MODEL_ID = "codex-gpt-5.5";
+export const INLINE_THREAD_MODEL_ID = "codex-gpt-5.3-codex-spark";
 
 export const INLINE_THREAD_SYSTEM_PROMPT =
   "You are ChatGPT answering an inline thread inside a larger chat. Use only the supplied conversation context up to the highlighted message. Explain like a helpful tutor, keep it short, direct, and easy to understand.";
@@ -45,6 +48,30 @@ export const EMPTY_INLINE_STATE: PersistedInlineState = {
   subthreads: {},
 };
 
+export type PersistedMainChatState = {
+  messages: UIMessage[];
+};
+
+export const EMPTY_MAIN_CHAT_STATE: PersistedMainChatState = {
+  messages: [],
+};
+
+export type PersistedChatRecord = {
+  id: string;
+  title: string;
+  messages: UIMessage[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PersistedChatHistoryState = {
+  chats: PersistedChatRecord[];
+};
+
+export const EMPTY_CHAT_HISTORY_STATE: PersistedChatHistoryState = {
+  chats: [],
+};
+
 export type SelectionDraft = {
   anchorId?: string;
   messageId: string;
@@ -75,12 +102,121 @@ export const writeJsonStorage = (key: string, value: unknown) => {
   window.localStorage.setItem(key, JSON.stringify(value));
 };
 
+const isPersistedMessage = (message: unknown): message is UIMessage => {
+  if (!message || typeof message !== "object") return false;
+
+  const candidate = message as Partial<UIMessage>;
+  return (
+    typeof candidate.id === "string" &&
+    typeof candidate.role === "string" &&
+    Array.isArray(candidate.parts)
+  );
+};
+
+export const migrateMainChatState = (
+  state: unknown,
+): PersistedMainChatState => {
+  if (!state || typeof state !== "object") return EMPTY_MAIN_CHAT_STATE;
+
+  const messages = (state as Partial<PersistedMainChatState>).messages;
+  if (!Array.isArray(messages)) return EMPTY_MAIN_CHAT_STATE;
+
+  return {
+    messages: messages.filter(isPersistedMessage),
+  };
+};
+
 export const getMessageText = (message: UIMessage) => {
   return message.parts
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join("\n\n")
     .trim();
 };
+
+const isStringTimestamp = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
+
+const createChatTitle = (messages: UIMessage[]) => {
+  const firstUserText = messages
+    .filter((message) => message.role === "user")
+    .map(getMessageText)
+    .find((text) => text.length > 0);
+  const titleSource = firstUserText ?? messages.map(getMessageText).find(Boolean);
+  if (!titleSource) return "New chat";
+
+  const compact = titleSource.replace(/\s+/g, " ").trim();
+  return compact.length > 48 ? `${compact.slice(0, 47).trim()}...` : compact;
+};
+
+const byUpdatedAtDescending = (
+  left: PersistedChatRecord,
+  right: PersistedChatRecord,
+) => right.updatedAt.localeCompare(left.updatedAt);
+
+const isPersistedChatRecord = (
+  record: unknown,
+): record is PersistedChatRecord => {
+  if (!record || typeof record !== "object") return false;
+
+  const candidate = record as Partial<PersistedChatRecord>;
+  return (
+    typeof candidate.id === "string" &&
+    typeof candidate.title === "string" &&
+    Array.isArray(candidate.messages) &&
+    candidate.messages.every(isPersistedMessage) &&
+    isStringTimestamp(candidate.createdAt) &&
+    isStringTimestamp(candidate.updatedAt)
+  );
+};
+
+export const migrateChatHistoryState = (
+  state: unknown,
+): PersistedChatHistoryState => {
+  if (!state || typeof state !== "object") return EMPTY_CHAT_HISTORY_STATE;
+
+  const chats = (state as Partial<PersistedChatHistoryState>).chats;
+  if (!Array.isArray(chats)) return EMPTY_CHAT_HISTORY_STATE;
+
+  return {
+    chats: chats.filter(isPersistedChatRecord).sort(byUpdatedAtDescending),
+  };
+};
+
+export const upsertMainChatHistory = (
+  history: PersistedChatHistoryState,
+  chatId: string,
+  messages: UIMessage[],
+  now: string,
+): PersistedChatHistoryState => {
+  const existing = history.chats.find((chat) => chat.id === chatId);
+  const remaining = history.chats.filter((chat) => chat.id !== chatId);
+
+  if (messages.length === 0) {
+    return { chats: remaining.sort(byUpdatedAtDescending) };
+  }
+
+  return {
+    chats: [
+      {
+        id: chatId,
+        title: createChatTitle(messages),
+        messages,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      },
+      ...remaining,
+    ].sort(byUpdatedAtDescending),
+  };
+};
+
+export const removeChatFromHistory = (
+  history: PersistedChatHistoryState,
+  chatId: string,
+): PersistedChatHistoryState => ({
+  chats: history.chats
+    .filter((chat) => chat.id !== chatId)
+    .sort(byUpdatedAtDescending),
+});
 
 export const toRequestSafeMessages = (messages: UIMessage[]): UIMessage[] => {
   return messages
@@ -122,7 +258,7 @@ export const createInlineSeedMessage = (
   parts: [
     {
       type: "text",
-      text: `Based on the content, I have a question about "${anchor.selectedText}". Question: "${question}". Explain in a helpful manner, tutor, explain very easily. Keep it short and straight to the point.`,
+      text: `Based on the content, answer the question about this referenced content:\n\n${anchor.selectedText}\n\nQuestion: ${question}\n\nExplain in a helpful manner, tutor, explain very easily. Keep it short and straight to the point.`,
     },
   ],
   metadata: {
@@ -178,8 +314,8 @@ export const getSelectionOffsets = (
   endRange.selectNodeContents(container);
   endRange.setEnd(range.endContainer, range.endOffset);
 
-  const startOffset = startRange.toString().length;
-  const endOffset = endRange.toString().length;
+  const startOffset = getVisibleRangeTextLength(startRange);
+  const endOffset = getVisibleRangeTextLength(endRange);
 
   if (endOffset <= startOffset) return null;
   return { startOffset, endOffset };
@@ -189,6 +325,255 @@ type TextNodeBoundary = {
   node: Text;
   startOffset: number;
   endOffset: number;
+};
+
+type HighlightBoundarySnapshot = {
+  startOffset: number;
+  endOffset: number;
+  currentLength: number;
+};
+
+export type HighlightFragment = "only" | "first" | "middle" | "last";
+
+type HighlightClientRect = Pick<
+  DOMRect,
+  "top" | "right" | "bottom" | "left" | "width" | "height"
+>;
+
+type HighlightContainerRect = Pick<DOMRect, "top" | "left"> &
+  Partial<Pick<DOMRect, "right" | "bottom">>;
+
+export type RelativeHighlightRect = {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+};
+
+type MutableHighlightClientRect = {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  width: number;
+  height: number;
+};
+
+const ignoredHighlightTextSelector =
+  ".thread-chat-highlight-layer,.katex-html,script,style";
+
+const removeIgnoredHighlightText = (fragment: DocumentFragment) => {
+  fragment
+    .querySelectorAll(ignoredHighlightTextSelector)
+    .forEach((element) => element.remove());
+};
+
+const restoreKatexSourceText = (fragment: DocumentFragment) => {
+  fragment.querySelectorAll<HTMLElement>(".katex").forEach((element) => {
+    const tex = element
+      .querySelector<HTMLElement>(
+        ".katex-mathml annotation[encoding='application/x-tex']",
+      )
+      ?.textContent?.trim();
+    if (!tex) return;
+
+    const isDisplay = Boolean(element.closest(".katex-display"));
+    element.replaceWith(
+      document.createTextNode(isDisplay ? `\\[\n${tex}\n\\]` : `\\(${tex}\\)`),
+    );
+  });
+};
+
+const getVisibleRangeTextLength = (range: Range) => {
+  const fragment = range.cloneContents();
+  removeIgnoredHighlightText(fragment);
+  return fragment.textContent?.length ?? 0;
+};
+
+export const getSelectedMarkdownText = (range: Range) => {
+  const fragment = range.cloneContents();
+  restoreKatexSourceText(fragment);
+  removeIgnoredHighlightText(fragment);
+  return fragment.textContent?.trim() ?? "";
+};
+
+const shouldIgnoreHighlightTextNode = (node: Text) =>
+  Boolean(node.parentElement?.closest(ignoredHighlightTextSelector));
+
+export const getHighlightFragment = (
+  index: number,
+  total: number,
+): HighlightFragment => {
+  if (total <= 1) return "only";
+  if (index === 0) return "first";
+  if (index === total - 1) return "last";
+  return "middle";
+};
+
+export const getLocalHighlightRange = (
+  anchorStart: number,
+  anchorEnd: number,
+  boundaryStart: number,
+  boundaryEnd: number,
+  currentLength: number,
+) => {
+  const start = Math.max(anchorStart, boundaryStart);
+  const end = Math.min(anchorEnd, boundaryEnd);
+  if (end <= start) return null;
+
+  const localStart = start - boundaryStart;
+  const localEnd = end - boundaryStart;
+  if (localStart < 0 || localEnd > currentLength || localEnd <= localStart) {
+    return null;
+  }
+
+  return { localStart, localEnd };
+};
+
+export const getHighlightWrapRange = (
+  anchorStart: number,
+  anchorEnd: number,
+  boundaries: HighlightBoundarySnapshot[],
+) => {
+  const matching = boundaries
+    .map((boundary, index) => ({ boundary, index }))
+    .filter(
+      ({ boundary }) =>
+        anchorStart < boundary.endOffset && anchorEnd > boundary.startOffset,
+    );
+  const firstMatch = matching[0];
+  const lastMatch = matching.at(-1);
+  if (!firstMatch || !lastMatch) return null;
+
+  const firstRange = getLocalHighlightRange(
+    anchorStart,
+    anchorEnd,
+    firstMatch.boundary.startOffset,
+    firstMatch.boundary.endOffset,
+    firstMatch.boundary.currentLength,
+  );
+  const lastRange = getLocalHighlightRange(
+    anchorStart,
+    anchorEnd,
+    lastMatch.boundary.startOffset,
+    lastMatch.boundary.endOffset,
+    lastMatch.boundary.currentLength,
+  );
+  if (!firstRange || !lastRange) return null;
+
+  return {
+    startIndex: firstMatch.index,
+    endIndex: lastMatch.index,
+    localStart: firstRange.localStart,
+    localEnd: lastRange.localEnd,
+  };
+};
+
+const rectsShareLine = (
+  first: HighlightClientRect,
+  second: HighlightClientRect,
+) => {
+  const overlap = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
+  const smallerHeight = Math.min(first.height, second.height);
+  if (overlap > Math.max(1, smallerHeight * 0.45)) return true;
+
+  const firstCenter = first.top + first.height / 2;
+  const secondCenter = second.top + second.height / 2;
+  return Math.abs(firstCenter - secondCenter) <= 4;
+};
+
+const clipHighlightRect = (
+  containerRect: HighlightContainerRect,
+  rect: HighlightClientRect,
+): MutableHighlightClientRect | null => {
+  const left = Math.max(rect.left, containerRect.left);
+  const right =
+    containerRect.right === undefined
+      ? rect.right
+      : Math.min(rect.right, containerRect.right);
+  const top = Math.max(rect.top, containerRect.top);
+  const bottom =
+    containerRect.bottom === undefined
+      ? rect.bottom
+      : Math.min(rect.bottom, containerRect.bottom);
+
+  if (right <= left || bottom <= top) return null;
+
+  return {
+    top,
+    right,
+    bottom,
+    left,
+    width: right - left,
+    height: bottom - top,
+  };
+};
+
+export const getMergedHighlightRects = (
+  containerRect: HighlightContainerRect,
+  clientRects: HighlightClientRect[],
+): RelativeHighlightRect[] => {
+  const lines: MutableHighlightClientRect[] = [];
+
+  for (const rect of clientRects) {
+    const clippedRect = clipHighlightRect(containerRect, rect);
+    if (!clippedRect || clippedRect.width <= 0 || clippedRect.height <= 0) {
+      continue;
+    }
+    const line = lines.find((candidate) =>
+      rectsShareLine(candidate, clippedRect),
+    );
+    if (!line) {
+      lines.push(clippedRect);
+      continue;
+    }
+
+    line.top = Math.min(line.top, clippedRect.top);
+    line.right = Math.max(line.right, clippedRect.right);
+    line.bottom = Math.max(line.bottom, clippedRect.bottom);
+    line.left = Math.min(line.left, clippedRect.left);
+    line.width = line.right - line.left;
+    line.height = line.bottom - line.top;
+  }
+
+  return lines
+    .sort((left, right) => left.top - right.top || left.left - right.left)
+    .map((rect) => ({
+      top: rect.top - containerRect.top,
+      left: rect.left - containerRect.left,
+      width: rect.right - rect.left,
+      height: rect.bottom - rect.top,
+    }));
+};
+
+const rectsOverlap = (
+  first: HighlightClientRect,
+  second: HighlightClientRect,
+) =>
+  first.left < second.right &&
+  first.right > second.left &&
+  first.top < second.bottom &&
+  first.bottom > second.top;
+
+export const getHighlightVisualRects = (
+  containerRect: HighlightContainerRect,
+  rangeRects: HighlightClientRect[],
+  mathRects: HighlightClientRect[],
+): RelativeHighlightRect[] => {
+  const nonMathRangeRects =
+    mathRects.length === 0
+      ? rangeRects
+      : rangeRects.filter(
+          (rect) =>
+            rect.width > 2 &&
+            rect.height > 2 &&
+            !mathRects.some((mathRect) => rectsOverlap(rect, mathRect)),
+        );
+
+  return getMergedHighlightRects(containerRect, [
+    ...nonMathRangeRects,
+    ...mathRects,
+  ]);
 };
 
 const highlightSignatureCache = new WeakMap<HTMLElement, string>();
@@ -204,6 +589,7 @@ const collectTextNodeBoundaries = (container: HTMLElement) => {
 
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
+    if (shouldIgnoreHighlightTextNode(node)) continue;
     const length = node.textContent?.length ?? 0;
     if (length === 0) continue;
     boundaries.push({ node, startOffset: offset, endOffset: offset + length });
@@ -246,47 +632,112 @@ const unwrapExistingMarks = (container: HTMLElement) => {
   }
 };
 
-const createMark = (
-  anchor: StoredAnchor,
-  activeAnchorId?: string,
-  hoveredAnchorId?: string,
-) => {
-  const mark = document.createElement("mark");
-  mark.className = "thread-chat-mark";
-  mark.dataset.anchorId = anchor.id;
-  mark.dataset.branchCount = String(anchor.subthreadIds.length);
-  mark.dataset.multiBranch =
-    anchor.subthreadIds.length > 1 ? "true" : "false";
-  mark.dataset.active = activeAnchorId === anchor.id ? "true" : "false";
-  mark.dataset.hovered = hoveredAnchorId === anchor.id ? "true" : "false";
-  mark.tabIndex = 0;
-  return mark;
+const getHighlightLayer = (container: HTMLElement) => {
+  const existing = container.querySelector<HTMLElement>(
+    ":scope > .thread-chat-highlight-layer",
+  );
+  if (existing) return existing;
+
+  const layer = document.createElement("div");
+  layer.className = "thread-chat-highlight-layer";
+  container.append(layer);
+  return layer;
 };
 
-const wrapTextRange = (
-  boundary: TextNodeBoundary,
+const clearHighlightLayer = (container: HTMLElement) => {
+  container
+    .querySelector<HTMLElement>(":scope > .thread-chat-highlight-layer")
+    ?.replaceChildren();
+};
+
+const getIntersectingMathVisualRects = (
+  container: HTMLElement,
+  range: Range,
+): DOMRect[] =>
+  Array.from(container.querySelectorAll<HTMLElement>(".katex"))
+    .filter((element) => range.intersectsNode(element))
+    .flatMap((element) => {
+      const baseRects = Array.from(
+        element.querySelectorAll<HTMLElement>(".katex-html > .base"),
+      )
+        .map((base) => base.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0);
+
+      if (baseRects.length > 0) return baseRects;
+
+      const htmlRect = element
+        .querySelector<HTMLElement>(".katex-html")
+        ?.getBoundingClientRect();
+      if (htmlRect && htmlRect.width > 0 && htmlRect.height > 0) {
+        return [htmlRect];
+      }
+
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 ? [rect] : [];
+    });
+
+const wrapHighlightRange = (
+  boundaries: TextNodeBoundary[],
   anchor: StoredAnchor,
+  container: HTMLElement,
   activeAnchorId?: string,
   hoveredAnchorId?: string,
 ) => {
-  const start = Math.max(anchor.startOffset, boundary.startOffset);
-  const end = Math.min(anchor.endOffset, boundary.endOffset);
-  if (end <= start) return;
+  const wrapRange = getHighlightWrapRange(
+    anchor.startOffset,
+    anchor.endOffset,
+    boundaries.map((boundary) => ({
+      startOffset: boundary.startOffset,
+      endOffset: boundary.endOffset,
+      currentLength: boundary.node.textContent?.length ?? 0,
+    })),
+  );
+  if (!wrapRange) return;
 
-  const localStart = start - boundary.startOffset;
-  const localEnd = end - boundary.startOffset;
+  const startBoundary = boundaries[wrapRange.startIndex];
+  const endBoundary = boundaries[wrapRange.endIndex];
+  if (!startBoundary || !endBoundary) return;
+  if (!startBoundary.node.isConnected || !endBoundary.node.isConnected) return;
+
   const range = document.createRange();
-  range.setStart(boundary.node, localStart);
-  range.setEnd(boundary.node, localEnd);
+  range.setStart(startBoundary.node, wrapRange.localStart);
+  range.setEnd(endBoundary.node, wrapRange.localEnd);
 
-  const mark = createMark(anchor, activeAnchorId, hoveredAnchorId);
-  try {
-    range.surroundContents(mark);
-  } catch {
-    const contents = range.extractContents();
-    mark.append(contents);
-    range.insertNode(mark);
-  }
+  const layer = getHighlightLayer(container);
+  const containerRect = container.getBoundingClientRect();
+  const rects = getHighlightVisualRects(
+    containerRect,
+    Array.from(range.getClientRects()),
+    getIntersectingMathVisualRects(container, range),
+  );
+
+  rects.forEach((rect, index) => {
+    const segment = document.createElement("button");
+    segment.className = "thread-chat-highlight-segment";
+    segment.type = "button";
+    segment.dataset.threadAnchorId = anchor.id;
+    segment.dataset.branchCount = String(anchor.subthreadIds.length);
+    segment.dataset.primary = index === 0 ? "true" : "false";
+    segment.dataset.multiBranch =
+      anchor.subthreadIds.length > 1 ? "true" : "false";
+    segment.dataset.active = activeAnchorId === anchor.id ? "true" : "false";
+    segment.dataset.hovered = hoveredAnchorId === anchor.id ? "true" : "false";
+    segment.dataset.draft = anchor.subthreadIds.length === 0 ? "true" : "false";
+    segment.style.left = `${rect.left}px`;
+    segment.style.top = `${rect.top}px`;
+    segment.style.width = `${rect.width}px`;
+    segment.style.height = `${rect.height}px`;
+    segment.tabIndex = anchor.subthreadIds.length === 0 ? -1 : 0;
+    segment.setAttribute(
+      "aria-label",
+      anchor.subthreadIds.length > 0
+        ? `Open ${anchor.subthreadIds.length} thread${anchor.subthreadIds.length === 1 ? "" : "s"}`
+        : "Selected text",
+    );
+    layer.append(segment);
+  });
+
+  return true;
 };
 
 export const applyHighlights = (
@@ -303,23 +754,27 @@ export const applyHighlights = (
     activeAnchorId,
     hoveredAnchorId,
   );
+  const containerRect = container.getBoundingClientRect();
+  const layoutSignature = `${Math.round(containerRect.width)}:${Math.round(
+    containerRect.height,
+  )}`;
+  const renderSignature = `${signature}|${layoutSignature}`;
 
-  if (highlightSignatureCache.get(container) === signature) return;
-  highlightSignatureCache.set(container, signature);
+  if (highlightSignatureCache.get(container) === renderSignature) return;
+  highlightSignatureCache.set(container, renderSignature);
   unwrapExistingMarks(container);
+  clearHighlightLayer(container);
 
   if (sortedAnchors.length === 0) return;
-  const boundaries = collectTextNodeBoundaries(container);
 
   for (const anchor of sortedAnchors) {
-    const matching = boundaries.filter(
-      (boundary) =>
-        anchor.startOffset < boundary.endOffset &&
-        anchor.endOffset > boundary.startOffset,
+    const boundaries = collectTextNodeBoundaries(container);
+    wrapHighlightRange(
+      boundaries,
+      anchor,
+      container,
+      activeAnchorId,
+      hoveredAnchorId,
     );
-    for (const boundary of matching) {
-      if (!boundary.node.isConnected) continue;
-      wrapTextRange(boundary, anchor, activeAnchorId, hoveredAnchorId);
-    }
   }
 };

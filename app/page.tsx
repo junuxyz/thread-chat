@@ -2,20 +2,20 @@
 
 import {
   ArrowUp,
+  BrainCircuit,
   Copy,
   Edit3,
   Maximize2,
   Mic,
   Minus,
-  MoreHorizontal,
   PanelLeft,
   Plus,
   RefreshCcw,
   Send,
-  Share2,
   Square,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   X,
 } from "lucide-react";
 import { useChat, type UIMessage } from "@ai-sdk/react";
@@ -31,10 +31,27 @@ import {
   replaceActiveSkillToken,
 } from "@/lib/skill-suggestions";
 import {
+  CHAT_HISTORY_STATE_KEY,
+  CURRENT_CHAT_ID_KEY,
+  EMPTY_CHAT_HISTORY_STATE,
+  EMPTY_MAIN_CHAT_STATE,
+  MAIN_CHAT_STATE_KEY,
+  createId,
+  migrateChatHistoryState,
+  migrateMainChatState,
+  readJsonStorage,
+  removeChatFromHistory,
+  upsertMainChatHistory,
+  writeJsonStorage,
+  type PersistedChatHistoryState,
+  type PersistedChatRecord,
+} from "@/lib/thread-chat";
+import {
   ThreadChatProvider,
   applyHighlights,
   useThreadChat,
 } from "@/components/thread-chat-context";
+import { ThreadChatMarkdown } from "@/components/thread-chat-markdown";
 
 declare global {
   interface Window {
@@ -47,7 +64,7 @@ declare global {
   }
 }
 
-const WELCOME_LINES = ["Hello, I'm thread-chat.", "How can I help you today?"];
+const WELCOME_LINES = ["Hello, I'm thread-chat.", "What are we working on?"];
 
 const ASSISTANT_DISCLAIMER =
   "thread-chat can make mistakes, so double-check important responses.";
@@ -57,6 +74,15 @@ const extractText = (message: UIMessage) =>
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join("\n\n")
     .trim();
+
+const extractReasoningParts = (message: UIMessage) =>
+  message.parts.filter((part) => part.type === "reasoning");
+
+const hasReasoning = (message: UIMessage) =>
+  extractReasoningParts(message).length > 0;
+
+const isReasoningStreaming = (message: UIMessage) =>
+  extractReasoningParts(message).some((part) => part.state === "streaming");
 
 function IconButton({
   label,
@@ -113,17 +139,23 @@ function WindowControls({ platform }: Readonly<{ platform: string }>) {
 function Titlebar({
   isChat,
   platform,
+  onToggleHistory,
   onReset,
-}: Readonly<{ isChat: boolean; platform: string; onReset: () => void }>) {
+}: Readonly<{
+  isChat: boolean;
+  platform: string;
+  onToggleHistory: () => void;
+  onReset: () => void;
+}>) {
   return (
     <header
       className={`titlebar platform-${platform}`}
       aria-label="Application title bar"
     >
       <IconButton
-        label="Toggle sidebar"
+        label="Show history"
         className="sidebar-toggle no-drag"
-        onClick={onReset}
+        onClick={onToggleHistory}
       >
         <PanelLeft size={18} strokeWidth={1.8} />
       </IconButton>
@@ -134,16 +166,7 @@ function Titlebar({
             <IconButton label="New chat" onClick={onReset}>
               <Edit3 size={17} strokeWidth={1.8} />
             </IconButton>
-            <IconButton label="Share">
-              <Share2 size={17} strokeWidth={1.8} />
-            </IconButton>
-            <IconButton label="More">
-              <MoreHorizontal size={19} strokeWidth={1.8} />
-            </IconButton>
           </div>
-          <IconButton label="More options" className="top-round no-drag">
-            <MoreHorizontal size={19} strokeWidth={1.8} />
-          </IconButton>
         </>
       ) : null}
 
@@ -152,17 +175,106 @@ function Titlebar({
   );
 }
 
-function MessageText({ text }: Readonly<{ text: string }>) {
-  const paragraphs = useMemo(
-    () => text.split(/\n{2,}/).filter((line) => line.trim().length > 0),
-    [text],
-  );
+function formatHistoryTime(updatedAt: string) {
+  const date = new Date(updatedAt);
+  if (Number.isNaN(date.getTime())) return "";
 
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
+function HistoryPanel({
+  chats,
+  currentChatId,
+  isOpen,
+  onClose,
+  onDeleteChat,
+  onNewChat,
+  onOpenChat,
+}: Readonly<{
+  chats: PersistedChatRecord[];
+  currentChatId: string;
+  isOpen: boolean;
+  onClose: () => void;
+  onDeleteChat: (chat: PersistedChatRecord) => void;
+  onNewChat: () => void;
+  onOpenChat: (chat: PersistedChatRecord) => void;
+}>) {
   return (
     <>
-      {paragraphs.map((paragraph, index) => (
-        <p key={`${index}-${paragraph.slice(0, 18)}`}>{paragraph}</p>
-      ))}
+      <button
+        aria-hidden={!isOpen}
+        aria-label="Close history"
+        className="history-scrim no-drag"
+        data-open={isOpen}
+        tabIndex={isOpen ? 0 : -1}
+        type="button"
+        onClick={onClose}
+      />
+      <aside
+        aria-hidden={!isOpen}
+        className="history-sidebar no-drag"
+        data-open={isOpen}
+        aria-label="Chat history"
+      >
+        <header className="history-header">
+          <div>
+            <strong>History</strong>
+            <span>{chats.length} saved</span>
+          </div>
+          <IconButton label="Close history" onClick={onClose}>
+            <X size={16} strokeWidth={1.8} />
+          </IconButton>
+        </header>
+        <button
+          className="history-new-chat"
+          tabIndex={isOpen ? 0 : -1}
+          type="button"
+          onClick={onNewChat}
+        >
+          <Edit3 size={15} strokeWidth={1.9} />
+          <span>New chat</span>
+        </button>
+        <div className="history-list">
+          {chats.length === 0 ? (
+            <p className="history-empty">No saved chats yet</p>
+          ) : (
+            chats.map((chat) => (
+              <div
+                key={chat.id}
+                className="history-item"
+                data-active={chat.id === currentChatId}
+              >
+                <button
+                  className="history-item-open"
+                  tabIndex={isOpen ? 0 : -1}
+                  type="button"
+                  onClick={() => onOpenChat(chat)}
+                >
+                  <span className="history-item-title">{chat.title}</span>
+                  <span className="history-item-time">
+                    {formatHistoryTime(chat.updatedAt)}
+                  </span>
+                </button>
+                <button
+                  aria-label={`Delete ${chat.title}`}
+                  className="history-item-delete"
+                  tabIndex={isOpen ? 0 : -1}
+                  title="Delete chat"
+                  type="button"
+                  onClick={() => onDeleteChat(chat)}
+                >
+                  <Trash2 size={14} strokeWidth={1.9} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </aside>
     </>
   );
 }
@@ -172,6 +284,14 @@ function truncateText(text: string, maxLength = 160) {
   return compact.length > maxLength
     ? `${compact.slice(0, maxLength - 1).trim()}...`
     : compact;
+}
+
+function ThreadQuoteMarkdown({ text }: Readonly<{ text: string }>) {
+  return (
+    <blockquote>
+      <ThreadChatMarkdown text={text} />
+    </blockquote>
+  );
 }
 
 function getFloatingStyle(rect: DOMRect | null, width: number, height = 220) {
@@ -246,17 +366,30 @@ function ThreadAwareMessageBody({
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
-    applyHighlights(
-      body,
-      messageAnchors,
-      activeAnchorId ?? undefined,
-      hoveredAnchorId ?? undefined,
-    );
+
+    const renderHighlights = () => {
+      applyHighlights(
+        body,
+        messageAnchors,
+        activeAnchorId ?? undefined,
+        hoveredAnchorId ?? undefined,
+      );
+    };
+
+    renderHighlights();
+
+    const observer = new ResizeObserver(renderHighlights);
+    observer.observe(body);
+    window.addEventListener("resize", renderHighlights);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", renderHighlights);
+    };
   }, [activeAnchorId, hoveredAnchorId, messageAnchors]);
 
-  const findMark = (target: EventTarget | null) =>
+  const findHighlightTarget = (target: EventTarget | null) =>
     target instanceof HTMLElement
-      ? target.closest<HTMLElement>("mark.thread-chat-mark")
+      ? target.closest<HTMLElement>("[data-thread-anchor-id]")
       : null;
 
   return (
@@ -267,16 +400,16 @@ function ThreadAwareMessageBody({
       data-role={message.role}
       data-thread-chat-body
       onClick={(event) => {
-        const mark = findMark(event.target);
-        const anchorId = mark?.dataset.anchorId;
+        const mark = findHighlightTarget(event.target);
+        const anchorId = mark?.dataset.threadAnchorId;
         if (!mark || !anchorId) return;
         event.preventDefault();
         openAnchor(anchorId, mark.getBoundingClientRect());
       }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
-        const mark = findMark(event.target);
-        const anchorId = mark?.dataset.anchorId;
+        const mark = findHighlightTarget(event.target);
+        const anchorId = mark?.dataset.threadAnchorId;
         if (!mark || !anchorId) return;
         event.preventDefault();
         openAnchor(anchorId, mark.getBoundingClientRect());
@@ -297,34 +430,86 @@ function AssistantMessage({
   onRegenerate: () => void;
 }>) {
   const text = extractText(message);
-  if (!text) return null;
+  const showReasoning = hasReasoning(message);
+  if (!text && !showReasoning) return null;
 
   return (
     <article className="assistant-message">
-      <ThreadAwareMessageBody message={message} className="assistant-copy">
-        <MessageText text={text} />
-      </ThreadAwareMessageBody>
-      <div className="action-row" aria-label="Message actions">
-        <IconButton
-          label="Copy response"
-          onClick={() => void navigator.clipboard.writeText(text)}
-        >
-          <Copy size={18} strokeWidth={1.75} />
-        </IconButton>
-        <IconButton label="Good response">
-          <ThumbsUp size={18} strokeWidth={1.75} />
-        </IconButton>
-        <IconButton label="Bad response">
-          <ThumbsDown size={18} strokeWidth={1.75} />
-        </IconButton>
-        {isLast ? (
-          <IconButton label="Regenerate" onClick={onRegenerate}>
-            <RefreshCcw size={18} strokeWidth={1.75} />
-          </IconButton>
-        ) : null}
-      </div>
-      {isLast ? <p className="disclaimer">{ASSISTANT_DISCLAIMER}</p> : null}
+      {showReasoning ? (
+        <ReasoningStatus
+          isStreaming={isReasoningStreaming(message)}
+          variant="main"
+        />
+      ) : null}
+      {text ? (
+        <>
+          <ThreadAwareMessageBody message={message} className="assistant-copy">
+            <ThreadChatMarkdown text={text} />
+          </ThreadAwareMessageBody>
+          <div className="action-row" aria-label="Message actions">
+            <IconButton
+              label="Copy response"
+              onClick={() => void navigator.clipboard.writeText(text)}
+            >
+              <Copy size={18} strokeWidth={1.75} />
+            </IconButton>
+            <IconButton label="Good response">
+              <ThumbsUp size={18} strokeWidth={1.75} />
+            </IconButton>
+            <IconButton label="Bad response">
+              <ThumbsDown size={18} strokeWidth={1.75} />
+            </IconButton>
+            {isLast ? (
+              <IconButton label="Regenerate" onClick={onRegenerate}>
+                <RefreshCcw size={18} strokeWidth={1.75} />
+              </IconButton>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+      {isLast && text ? <p className="disclaimer">{ASSISTANT_DISCLAIMER}</p> : null}
     </article>
+  );
+}
+
+function ReasoningStatus({
+  isStreaming,
+  variant,
+}: Readonly<{ isStreaming: boolean; variant: "main" | "inline" }>) {
+  return (
+    <div
+      className={`reasoning-status ${
+        variant === "inline" ? "reasoning-status-inline" : ""
+      }`}
+      data-state={isStreaming ? "streaming" : "done"}
+    >
+      <BrainCircuit size={variant === "inline" ? 14 : 15} strokeWidth={1.85} />
+      <span>Thinking</span>
+      {isStreaming ? (
+        <span className="reasoning-pulse" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function MessagePartMarkdown({ message }: Readonly<{ message: UIMessage }>) {
+  const text = extractText(message);
+  const showReasoning = hasReasoning(message);
+
+  return (
+    <>
+      {showReasoning ? (
+        <ReasoningStatus
+          isStreaming={isReasoningStreaming(message)}
+          variant="inline"
+        />
+      ) : null}
+      {text ? <ThreadChatMarkdown text={text} /> : null}
+    </>
   );
 }
 
@@ -335,7 +520,7 @@ function UserMessage({ message }: Readonly<{ message: UIMessage }>) {
   return (
     <article className="user-message">
       <ThreadAwareMessageBody message={message} className="user-bubble">
-        <MessageText text={text} />
+        <ThreadChatMarkdown text={text} />
       </ThreadAwareMessageBody>
     </article>
   );
@@ -369,10 +554,7 @@ function ThreadQuestionPopover() {
         createSubthreadFromSelection(selectionAction.selection, question);
         setQuestion("");
       }}
-    >
-      <span className="thread-question-icon" aria-hidden="true">
-        ✎
-      </span>
+      >
       <input
         ref={inputRef}
         aria-label="Thread question"
@@ -404,6 +586,7 @@ function ThreadPanel() {
     state,
     getSubthreadChat,
     createSubthreadFromPanel,
+    closePanel,
   } = useThreadChat();
   const [draft, setDraft] = useState("");
   const [panelChat, setPanelChat] =
@@ -431,13 +614,28 @@ function ThreadPanel() {
       <form
         className="thread-panel thread-chat-floating-card thread-chat-float-in"
         data-thread-chat-panel
-      style={getFloatingStyle(activePanelRect, 520)}
+        style={getFloatingStyle(activePanelRect, 520)}
         onSubmit={(event) => {
           event.preventDefault();
           createSubthreadFromPanel(draft);
         }}
-    >
-        <div className="thread-question-kicker">New thread</div>
+      >
+        <header className="thread-panel-header">
+          <div>
+            <strong>New thread</strong>
+          </div>
+          <button
+            aria-label="Close thread panel"
+            className="thread-panel-close"
+            type="button"
+            onClick={closePanel}
+          >
+            <X size={15} strokeWidth={2} />
+          </button>
+        </header>
+        <div className="thread-quote">
+          <ThreadQuoteMarkdown text={activeThreadPanel.selection.selectedText} />
+        </div>
         <textarea
           autoFocus
           placeholder="Ask a thread question..."
@@ -450,6 +648,15 @@ function ThreadPanel() {
             }
           }}
         />
+        <div className="thread-panel-footer">
+          <button
+            aria-label="Create thread"
+            disabled={draft.trim().length === 0}
+            type="submit"
+          >
+            <Send size={15} strokeWidth={2} />
+          </button>
+        </div>
       </form>
     );
   }
@@ -471,14 +678,25 @@ function ThreadPanel() {
       style={getFloatingStyle(activePanelRect, 540, 420)}
     >
       <header className="thread-panel-header">
-        <span className="thread-avatar">P</span>
         <div>
           <strong>Thread</strong>
-          <span>Inline answer</span>
         </div>
+        <button
+          aria-label="Close thread panel"
+          className="thread-panel-close"
+          type="button"
+          onClick={closePanel}
+        >
+          <X size={15} strokeWidth={2} />
+        </button>
       </header>
-      <blockquote>{truncateText(anchor.selectedText, 220)}</blockquote>
-      <div className="thread-question">{subthread.question}</div>
+      <div className="thread-quote">
+        <ThreadQuoteMarkdown text={anchor.selectedText} />
+      </div>
+      <div className="thread-question">
+        <span>Question</span>
+        {subthread.question}
+      </div>
       <div className="thread-replies">
         {visibleMessages.map((message) => (
           <div
@@ -486,11 +704,15 @@ function ThreadPanel() {
             className="thread-reply"
             data-role={message.role}
           >
-            {extractText(message)}
+            <MessagePartMarkdown message={message} />
           </div>
         ))}
         {isRunning ? (
-          <div className="thread-reply thread-reply-pending">Thinking...</div>
+          <div className="thread-reply thread-reply-pending">
+            <span />
+            <span />
+            <span />
+          </div>
         ) : null}
       </div>
       <form
@@ -509,6 +731,13 @@ function ThreadPanel() {
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
         />
+        <button
+          aria-label="Send thread reply"
+          disabled={draft.trim().length === 0}
+          type="submit"
+        >
+          <Send size={14} strokeWidth={2} />
+        </button>
       </form>
     </section>
   );
@@ -529,7 +758,7 @@ function ThreadInteractionLayer() {
       if (
         !target ||
         target.closest(
-          "[data-thread-chat-panel],[data-thread-question-popover],mark.thread-chat-mark",
+          "[data-thread-chat-panel],[data-thread-question-popover],[data-thread-anchor-id]",
         )
       ) {
         return;
@@ -731,8 +960,18 @@ export default function Home() {
   const [skillNames, setSkillNames] = useState<string[]>([]);
   const [selectedModelId, setSelectedModelId] =
     useState<LocalModelId>(DEFAULT_MODEL_ID);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [chatHistory, setChatHistory] = useState<PersistedChatHistoryState>(
+    EMPTY_CHAT_HISTORY_STATE,
+  );
+  const [currentChatId, setCurrentChatId] = useState(() => createId("chat"));
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const chatHistoryRef = useRef<PersistedChatHistoryState>(
+    EMPTY_CHAT_HISTORY_STATE,
+  );
+  const shouldSkipNextMainChatPersistRef = useRef(false);
   const selectedModelIdRef = useRef<LocalModelId>(DEFAULT_MODEL_ID);
+  const [isMainChatHydrated, setIsMainChatHydrated] = useState(false);
   selectedModelIdRef.current = selectedModelId;
   const transport = useMemo(
     () =>
@@ -756,6 +995,86 @@ export default function Home() {
   useEffect(() => {
     setPlatform(window.threadChat?.platform ?? "web");
   }, []);
+
+  useEffect(() => {
+    if (!isHistoryOpen) return;
+
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setIsHistoryOpen(false);
+    };
+
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [isHistoryOpen]);
+
+  useEffect(() => {
+    const storedHistory = migrateChatHistoryState(
+      readJsonStorage(CHAT_HISTORY_STATE_KEY, EMPTY_CHAT_HISTORY_STATE),
+    );
+    const legacyState = migrateMainChatState(
+      readJsonStorage(MAIN_CHAT_STATE_KEY, EMPTY_MAIN_CHAT_STATE),
+    );
+    const storedCurrentChatId = window.localStorage.getItem(CURRENT_CHAT_ID_KEY);
+    const matchingChat = storedHistory.chats.find(
+      (chat) => chat.id === storedCurrentChatId,
+    );
+    const fallbackChat = storedHistory.chats[0] ?? null;
+    const legacyChatId = storedCurrentChatId ?? createId("chat");
+    const now = new Date().toISOString();
+    const nextHistory =
+      storedHistory.chats.length === 0 && legacyState.messages.length > 0
+        ? upsertMainChatHistory(
+            storedHistory,
+            legacyChatId,
+            legacyState.messages,
+            now,
+          )
+        : storedHistory;
+    const selectedChat =
+      matchingChat ??
+      (storedHistory.chats.length === 0 && legacyState.messages.length > 0
+        ? nextHistory.chats[0]
+        : fallbackChat);
+    const nextChatId = selectedChat?.id ?? storedCurrentChatId ?? createId("chat");
+
+    chatHistoryRef.current = nextHistory;
+    setChatHistory(nextHistory);
+    setCurrentChatId(nextChatId);
+    window.localStorage.setItem(CURRENT_CHAT_ID_KEY, nextChatId);
+    writeJsonStorage(CHAT_HISTORY_STATE_KEY, nextHistory);
+
+    if (selectedChat?.messages.length) {
+      shouldSkipNextMainChatPersistRef.current = true;
+      setMessages(selectedChat.messages);
+    }
+
+    setIsMainChatHydrated(true);
+  }, [setMessages]);
+
+  useEffect(() => {
+    if (!isMainChatHydrated) return;
+
+    if (shouldSkipNextMainChatPersistRef.current) {
+      shouldSkipNextMainChatPersistRef.current = false;
+      return;
+    }
+
+    if (messages.length > 0) {
+      const nextHistory = upsertMainChatHistory(
+        chatHistoryRef.current,
+        currentChatId,
+        messages,
+        new Date().toISOString(),
+      );
+      chatHistoryRef.current = nextHistory;
+      setChatHistory(nextHistory);
+      writeJsonStorage(CHAT_HISTORY_STATE_KEY, nextHistory);
+    }
+
+    window.localStorage.setItem(CURRENT_CHAT_ID_KEY, currentChatId);
+    writeJsonStorage(MAIN_CHAT_STATE_KEY, { messages });
+  }, [currentChatId, isMainChatHydrated, messages]);
 
   useEffect(() => {
     let cancelled = false;
@@ -791,13 +1110,69 @@ export default function Home() {
   const resetChat = () => {
     stop();
     setDraft("");
+    const nextChatId = createId("chat");
+    setCurrentChatId(nextChatId);
+    window.localStorage.setItem(CURRENT_CHAT_ID_KEY, nextChatId);
     setMessages([]);
+    writeJsonStorage(MAIN_CHAT_STATE_KEY, EMPTY_MAIN_CHAT_STATE);
+    setIsHistoryOpen(false);
+  };
+
+  const openHistoryChat = (chat: PersistedChatRecord) => {
+    stop();
+    setDraft("");
+    shouldSkipNextMainChatPersistRef.current = true;
+    setCurrentChatId(chat.id);
+    window.localStorage.setItem(CURRENT_CHAT_ID_KEY, chat.id);
+    writeJsonStorage(MAIN_CHAT_STATE_KEY, { messages: chat.messages });
+    setMessages(chat.messages);
+    setIsHistoryOpen(false);
+  };
+
+  const deleteHistoryChat = (chat: PersistedChatRecord) => {
+    stop();
+    setDraft("");
+
+    const nextHistory = removeChatFromHistory(chatHistoryRef.current, chat.id);
+    chatHistoryRef.current = nextHistory;
+    setChatHistory(nextHistory);
+    writeJsonStorage(CHAT_HISTORY_STATE_KEY, nextHistory);
+
+    if (chat.id !== currentChatId) return;
+
+    const nextChat = nextHistory.chats[0] ?? null;
+    const nextChatId = nextChat?.id ?? createId("chat");
+    shouldSkipNextMainChatPersistRef.current = true;
+    setCurrentChatId(nextChatId);
+    window.localStorage.setItem(CURRENT_CHAT_ID_KEY, nextChatId);
+    writeJsonStorage(
+      MAIN_CHAT_STATE_KEY,
+      nextChat ? { messages: nextChat.messages } : EMPTY_MAIN_CHAT_STATE,
+    );
+    setMessages(nextChat?.messages ?? []);
   };
 
   return (
     <ThreadChatProvider mainMessages={messages} onResetMainMessages={resetChat}>
-      <div className={`app ${isHome ? "home" : "chat"}`}>
-        <Titlebar isChat={!isHome} platform={platform} onReset={resetChat} />
+      <div
+        className={`app ${isHome ? "home" : "chat"}`}
+        data-history-open={isHistoryOpen}
+      >
+        <Titlebar
+          isChat={!isHome}
+          platform={platform}
+          onReset={resetChat}
+          onToggleHistory={() => setIsHistoryOpen((isOpen) => !isOpen)}
+        />
+        <HistoryPanel
+          chats={chatHistory.chats}
+          currentChatId={currentChatId}
+          isOpen={isHistoryOpen}
+          onClose={() => setIsHistoryOpen(false)}
+          onDeleteChat={deleteHistoryChat}
+          onNewChat={resetChat}
+          onOpenChat={openHistoryChat}
+        />
 
         {isHome ? (
           <main className="home-stage" aria-label="Welcome">

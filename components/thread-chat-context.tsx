@@ -19,6 +19,7 @@ import {
   applyHighlights,
   createId,
   createInlineSeedMessage,
+  getSelectedMarkdownText,
   getSelectionOffsets,
   migrateInlineState,
   readJsonStorage,
@@ -404,7 +405,7 @@ export function ThreadChatProvider({
         return;
       }
 
-      const selectedText = selection.toString().trim();
+      const selectedText = getSelectedMarkdownText(range);
       const messageId = body.dataset.messageId;
       const role = body.dataset.role;
       const offsets = getSelectionOffsets(body, range);
